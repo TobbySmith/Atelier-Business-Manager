@@ -1,0 +1,6 @@
+{
+  "name": "Rafotech",
+  "description": "Rafotech executive business management and financial tracking application with live Rwanda inflation analytics, daily sales, inventory purchases, operating expenses, stock valuation, and monthly income statements in RWF.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

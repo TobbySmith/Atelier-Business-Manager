@@ -1,0 +1,299 @@
+import {
+  BackupPayload,
+  BusinessData,
+  BusinessSettings,
+  Expense,
+  Product,
+  Purchase,
+  Sale,
+  StockMovement,
+} from '../types/business';
+import { triggerFileDownload } from './fileDownload';
+
+const BASE_KEYS = {
+  products: 'dbm_products_v1',
+  sales: 'dbm_sales_v1',
+  purchases: 'dbm_purchases_v1',
+  expenses: 'dbm_expenses_v1',
+  stockMovements: 'dbm_stock_movements_v1',
+  settings: 'dbm_settings_v1',
+} as const;
+
+export const THEME_STORAGE_KEY = 'rafotech_theme_v1';
+export const ACTIVE_COMPANY_KEY = 'atelier_active_company_v1';
+export const SYSTEM_LOGO_URL = '/assets/aistudio/Screenshot_2026-12-18_194435_c9684e75.png';
+
+let activeCompanyNamespace = 'rafotech';
+
+function normalizeNamespace(companyId?: string | null): string {
+  const clean = (companyId || 'rafotech')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9-]/g, '');
+  return clean || 'rafotech';
+}
+
+export function setActiveStorageNamespace(companyId: string | null | undefined): void {
+  activeCompanyNamespace = normalizeNamespace(companyId);
+  try {
+    localStorage.setItem(ACTIVE_COMPANY_KEY, activeCompanyNamespace);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function getActiveStorageNamespace(): string {
+  return activeCompanyNamespace;
+}
+
+function getKeys(companyId?: string) {
+  const ns = normalizeNamespace(companyId ?? activeCompanyNamespace);
+  if (ns === 'rafotech') {
+    return BASE_KEYS;
+  }
+  const prefix = `dbm_c_${ns}_`;
+  return {
+    products: `${prefix}products_v1`,
+    sales: `${prefix}sales_v1`,
+    purchases: `${prefix}purchases_v1`,
+    expenses: `${prefix}expenses_v1`,
+    stockMovements: `${prefix}stock_movements_v1`,
+    settings: `${prefix}settings_v1`,
+  };
+}
+
+export const DEFAULT_SETTINGS: BusinessSettings = {
+  businessName: 'Rafotech',
+  logoDataUrl: null,
+  currency: 'RWF',
+  dateFormat: 'YYYY-MM-DD',
+  showRwandaInflation: true,
+  themeMode: 'light',
+};
+
+export function createEmptyBusinessData(businessName = 'Rafotech', currency = 'RWF'): BusinessData {
+  return {
+    products: [],
+    sales: [],
+    purchases: [],
+    expenses: [],
+    stockMovements: [],
+    settings: { ...DEFAULT_SETTINGS, businessName, currency },
+  };
+}
+
+function safeParseJson<T>(raw: string | null, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function isArrayOfObjects(val: unknown): val is Record<string, unknown>[] {
+  return Array.isArray(val) && val.every((item) => item !== null && typeof item === 'object');
+}
+
+export function loadBusinessData(companyId?: string): { data: BusinessData; error: string | null } {
+  const keys = getKeys(companyId);
+  const ns = normalizeNamespace(companyId ?? activeCompanyNamespace);
+  try {
+    const productsRaw = safeParseJson<unknown>(localStorage.getItem(keys.products), []);
+    const salesRaw = safeParseJson<unknown>(localStorage.getItem(keys.sales), []);
+    const purchasesRaw = safeParseJson<unknown>(localStorage.getItem(keys.purchases), []);
+    const expensesRaw = safeParseJson<unknown>(localStorage.getItem(keys.expenses), []);
+    const movementsRaw = safeParseJson<unknown>(localStorage.getItem(keys.stockMovements), []);
+    const fallbackName = ns === 'rafotech' ? DEFAULT_SETTINGS.businessName : 'My Company';
+    const settingsRaw = safeParseJson<Partial<BusinessSettings>>(
+      localStorage.getItem(keys.settings),
+      { ...DEFAULT_SETTINGS, businessName: fallbackName }
+    );
+
+    const rawName =
+      typeof settingsRaw?.businessName === 'string' && settingsRaw.businessName.trim()
+        ? settingsRaw.businessName.trim()
+        : fallbackName;
+
+    const settings: BusinessSettings = {
+      businessName: rawName === 'Daily Business Manager' ? 'Rafotech' : rawName,
+      logoDataUrl: typeof settingsRaw?.logoDataUrl === 'string' ? settingsRaw.logoDataUrl : null,
+      currency:
+        typeof settingsRaw?.currency === 'string' && settingsRaw.currency.trim()
+          ? settingsRaw.currency
+          : DEFAULT_SETTINGS.currency,
+      dateFormat:
+        settingsRaw?.dateFormat === 'DD/MM/YYYY' ||
+        settingsRaw?.dateFormat === 'MMM D, YYYY' ||
+        settingsRaw?.dateFormat === 'YYYY-MM-DD'
+          ? settingsRaw.dateFormat
+          : DEFAULT_SETTINGS.dateFormat,
+      showRwandaInflation:
+        typeof settingsRaw?.showRwandaInflation === 'boolean'
+          ? settingsRaw.showRwandaInflation
+          : true,
+      themeMode:
+        settingsRaw?.themeMode === 'dark' || settingsRaw?.themeMode === 'light'
+          ? settingsRaw.themeMode
+          : localStorage.getItem(THEME_STORAGE_KEY) === 'dark'
+          ? 'dark'
+          : 'light',
+    };
+
+    return {
+      data: {
+        products: isArrayOfObjects(productsRaw) ? (productsRaw as unknown as Product[]) : [],
+        sales: isArrayOfObjects(salesRaw) ? (salesRaw as unknown as Sale[]) : [],
+        purchases: isArrayOfObjects(purchasesRaw) ? (purchasesRaw as unknown as Purchase[]) : [],
+        expenses: isArrayOfObjects(expensesRaw) ? (expensesRaw as unknown as Expense[]) : [],
+        stockMovements: isArrayOfObjects(movementsRaw)
+          ? (movementsRaw as unknown as StockMovement[])
+          : [],
+        settings,
+      },
+      error: null,
+    };
+  } catch (err) {
+    return {
+      data: createEmptyBusinessData(ns === 'rafotech' ? 'Rafotech' : 'My Company'),
+      error:
+        err instanceof Error
+          ? `Could not access browser storage: ${err.message}`
+          : 'Could not access browser storage.',
+    };
+  }
+}
+
+export function saveBusinessData(
+  data: BusinessData,
+  companyId?: string
+): { ok: boolean; error: string | null } {
+  const keys = getKeys(companyId);
+  try {
+    localStorage.setItem(keys.products, JSON.stringify(data.products));
+    localStorage.setItem(keys.sales, JSON.stringify(data.sales));
+    localStorage.setItem(keys.purchases, JSON.stringify(data.purchases));
+    localStorage.setItem(keys.expenses, JSON.stringify(data.expenses));
+    localStorage.setItem(keys.stockMovements, JSON.stringify(data.stockMovements));
+    localStorage.setItem(keys.settings, JSON.stringify(data.settings));
+    if (data.settings.themeMode === 'dark' || data.settings.themeMode === 'light') {
+      localStorage.setItem(THEME_STORAGE_KEY, data.settings.themeMode);
+    }
+    return { ok: true, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      error:
+        err instanceof Error
+          ? `Failed to save to LocalStorage: ${err.message}`
+          : 'Failed to save data to browser LocalStorage.',
+    };
+  }
+}
+
+export function clearAllStoredData(companyId?: string): void {
+  const keys = getKeys(companyId);
+  Object.values(keys).forEach((key) => {
+    localStorage.removeItem(key);
+  });
+}
+
+export function exportBackupJson(data: BusinessData): void {
+  const payload: BackupPayload = {
+    app: 'Atelier Business Manager',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    data,
+  };
+  const json = JSON.stringify(payload, null, 2);
+  const now = new Date();
+  const ym = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+    now.getDate()
+  ).padStart(2, '0')}`;
+  triggerFileDownload(
+    `atelier_backup_${ym}.json`,
+    json,
+    'application/json;charset=utf-8'
+  );
+}
+
+export function parseBackupJson(rawText: string): {
+  data: BusinessData | null;
+  error: string | null;
+} {
+  try {
+    const parsed = JSON.parse(rawText) as Partial<BackupPayload> & Partial<BusinessData>;
+    const candidate: Partial<BusinessData> | undefined =
+      parsed && typeof parsed === 'object' && parsed.data && typeof parsed.data === 'object'
+        ? parsed.data
+        : parsed;
+
+    if (!candidate || typeof candidate !== 'object') {
+      return { data: null, error: 'Invalid backup file format.' };
+    }
+
+    if (
+      !Array.isArray(candidate.products) ||
+      !Array.isArray(candidate.sales) ||
+      !Array.isArray(candidate.purchases) ||
+      !Array.isArray(candidate.expenses)
+    ) {
+      return {
+        data: null,
+        error: 'Backup file is missing required business data collections (products, sales, purchases, expenses).',
+      };
+    }
+
+    const parsedName =
+      typeof candidate.settings?.businessName === 'string' &&
+      candidate.settings.businessName.trim()
+        ? candidate.settings.businessName.trim()
+        : DEFAULT_SETTINGS.businessName;
+
+    const settings: BusinessSettings = {
+      businessName: parsedName === 'Daily Business Manager' ? 'Rafotech' : parsedName,
+      logoDataUrl:
+        typeof candidate.settings?.logoDataUrl === 'string'
+          ? candidate.settings.logoDataUrl
+          : null,
+      currency:
+        typeof candidate.settings?.currency === 'string' && candidate.settings.currency.trim()
+          ? candidate.settings.currency
+          : DEFAULT_SETTINGS.currency,
+      dateFormat:
+        candidate.settings?.dateFormat === 'DD/MM/YYYY' ||
+        candidate.settings?.dateFormat === 'MMM D, YYYY' ||
+        candidate.settings?.dateFormat === 'YYYY-MM-DD'
+          ? candidate.settings.dateFormat
+          : DEFAULT_SETTINGS.dateFormat,
+      showRwandaInflation:
+        typeof candidate.settings?.showRwandaInflation === 'boolean'
+          ? candidate.settings.showRwandaInflation
+          : true,
+      themeMode:
+        candidate.settings?.themeMode === 'dark' || candidate.settings?.themeMode === 'light'
+          ? candidate.settings.themeMode
+          : 'light',
+    };
+
+    return {
+      data: {
+        products: candidate.products,
+        sales: candidate.sales,
+        purchases: candidate.purchases,
+        expenses: candidate.expenses,
+        stockMovements: Array.isArray(candidate.stockMovements)
+          ? candidate.stockMovements
+          : [],
+        settings,
+      },
+      error: null,
+    };
+  } catch {
+    return {
+      data: null,
+      error: 'Could not parse JSON backup file. Ensure the file is valid JSON.',
+    };
+  }
+}
