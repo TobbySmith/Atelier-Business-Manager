@@ -24,7 +24,7 @@ export const OfflineIndicator: React.FC = () => {
   return (
     <div
       role="status"
-      className="no-print fixed bottom-16 left-4 lg:bottom-6 lg:left-[284px] z-50 flex items-center gap-2 rounded-xl border border-[#D4AF37] bg-[#090909] px-3.5 py-2 text-xs font-medium text-[#FFFFFF] shadow-xl"
+      className="no-print fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] left-3 right-3 sm:right-auto lg:bottom-6 lg:left-[284px] z-40 flex items-center gap-2 rounded-xl border border-[#D4AF37] bg-[#090909] px-3.5 py-2 text-xs font-medium text-[#FFFFFF] shadow-xl"
     >
       <WifiOff className="h-3.5 w-3.5 text-[#D4AF37]" />
       <span>Offline Mode — Working from cached app & LocalStorage</span>

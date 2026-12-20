@@ -70,14 +70,14 @@ const CompanyWorkspaceShell: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#FFFFFF] text-[#090909] dark:bg-[#090909] dark:text-[#FFFFFF] transition-colors duration-200">
+    <div className="min-h-[100dvh] overflow-x-clip bg-[#FFFFFF] text-[#090909] dark:bg-[#090909] dark:text-[#FFFFFF] transition-colors duration-200">
       <Sidebar />
       <MobileNav />
 
-      <main className="lg:pl-[264px] pb-20 lg:pb-10">
-        <div className="mx-auto max-w-[1360px] px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+      <main className="lg:pl-[264px] pb-[calc(4.75rem+env(safe-area-inset-bottom))] lg:pb-10">
+        <div className="mx-auto w-full max-w-[1360px] px-3 py-4 sm:px-6 sm:py-6 lg:px-8 lg:py-8">
           {storageError && (
-            <div className="no-print mb-6 rounded-xl border border-[#D4AF37] bg-[#090909] dark:bg-[#141414] px-4 py-3 text-xs font-medium text-[#D4AF37]">
+            <div className="no-print mb-5 rounded-xl border border-[#D4AF37] bg-[#090909] dark:bg-[#141414] px-4 py-3 text-xs font-medium text-[#D4AF37]">
               {storageError}
             </div>
           )}
@@ -88,7 +88,7 @@ const CompanyWorkspaceShell: React.FC = () => {
       {toast && (
         <div
           role="status"
-          className="no-print fixed bottom-16 right-4 lg:bottom-6 lg:right-6 z-50 flex items-center gap-3 rounded-xl border border-[#D4AF37] bg-[#090909] dark:bg-[#141414] px-4 py-3 text-xs font-medium text-[#FFFFFF] shadow-2xl"
+          className="no-print fixed bottom-[calc(4.25rem+env(safe-area-inset-bottom))] left-3 right-3 sm:left-auto sm:right-4 lg:bottom-6 lg:right-6 z-50 flex items-center gap-3 rounded-xl border border-[#D4AF37] bg-[#090909] dark:bg-[#141414] px-4 py-3 text-xs font-medium text-[#FFFFFF] shadow-2xl"
         >
           <CheckCircle2 className="h-4 w-4 shrink-0 text-[#D4AF37]" />
           <span>{toast.text}</span>

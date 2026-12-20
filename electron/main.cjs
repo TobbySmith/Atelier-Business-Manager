@@ -462,8 +462,8 @@ async function createAppWindow(mode = 'company') {
   const win = new BrowserWindow({
     width: isAdmin ? 1360 : 1280,
     height: isAdmin ? 860 : 820,
-    minWidth: 960,
-    minHeight: 640,
+    minWidth: 380,
+    minHeight: 520,
     title: isAdmin ? 'Atelier Admin Console' : 'Atelier Business Manager',
     backgroundColor: '#090909',
     icon: getIconPath(),
@@ -663,17 +663,32 @@ ipcMain.handle('atelier:test-and-save-supabase', async (_event, payload) => {
     return check;
   }
   saveSupabaseConfig(cleanUrl, keyToUse);
+  const ownedServer = Boolean(localServerProcess);
   try {
-    await restartEmbeddedServer();
+    if (ownedServer) {
+      await restartEmbeddedServer();
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed()) {
+          w.webContents.reloadIgnoringCache();
+        }
+      }
+    }
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : 'Saved, but failed to restart local engine.' };
   }
-  return { ok: true, url: cleanUrl };
+  return { ok: true, url: cleanUrl, restarted: ownedServer };
 });
 ipcMain.handle('atelier:clear-supabase-config', async () => {
   clearSupabaseConfig();
   try {
-    await restartEmbeddedServer();
+    if (localServerProcess) {
+      await restartEmbeddedServer();
+      for (const w of BrowserWindow.getAllWindows()) {
+        if (!w.isDestroyed()) {
+          w.webContents.reloadIgnoringCache();
+        }
+      }
+    }
   } catch {
     // ignore restart fallback
   }

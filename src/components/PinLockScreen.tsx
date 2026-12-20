@@ -28,7 +28,16 @@ export const PinLockScreen: React.FC = () => {
     themeMode,
     toggleTheme,
     appBranding,
+    isNativeStandalone,
+    syncServerUrl,
+    testAndSaveSyncServer,
+    disconnectSyncServer,
   } = useBusiness();
+
+  const [showSyncPanel, setShowSyncPanel] = useState(false);
+  const [syncUrlInput, setSyncUrlInput] = useState(syncServerUrl || '');
+  const [syncStatusMsg, setSyncStatusMsg] = useState<{ text: string; ok: boolean } | null>(null);
+  const [syncBusy, setSyncBusy] = useState(false);
 
   const [activeTab, setActiveTab] = useState<AuthTab>('login');
 
@@ -215,8 +224,8 @@ export const PinLockScreen: React.FC = () => {
     localError || (activeTab === 'login' && authStatus === null && !hasLocalPin ? authError : null);
 
   return (
-    <div className="min-h-screen bg-[#090909] text-[#FFFFFF] flex items-center justify-center p-4">
-      <div className="relative w-full max-w-md rounded-3xl border border-[#D4AF37]/45 bg-[#FFFFFF] dark:bg-[#121212] p-7 sm:p-8 text-[#090909] dark:text-[#FFFFFF] shadow-2xl transition-colors duration-200">
+    <div className="min-h-[100dvh] bg-[#090909] text-[#FFFFFF] flex items-center justify-center px-3 py-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto">
+      <div className="relative w-full max-w-md rounded-3xl border border-[#D4AF37]/45 bg-[#FFFFFF] dark:bg-[#121212] p-5 sm:p-8 text-[#090909] dark:text-[#FFFFFF] shadow-2xl transition-colors duration-200">
         {/* Theme Toggle Corner Button */}
         <button
           type="button"
@@ -638,6 +647,80 @@ export const PinLockScreen: React.FC = () => {
               </button>
             </p>
           </form>
+        )}
+
+        {isNativeStandalone && (
+          <div className="mt-5 border-t border-[#090909]/10 dark:border-[#FFFFFF]/10 pt-4">
+            <button
+              type="button"
+              onClick={() => {
+                setSyncUrlInput(syncServerUrl || '');
+                setSyncStatusMsg(null);
+                setShowSyncPanel((v) => !v);
+              }}
+              className="w-full text-center text-[11px] font-semibold text-[#D4AF37] hover:underline"
+            >
+              {syncServerUrl
+                ? 'Live Sync Connected · Manage Server'
+                : 'Connect Live Sync Server (Optional)'}
+            </button>
+
+            {showSyncPanel && (
+              <div className="mt-3 space-y-2.5 rounded-2xl border border-[#090909]/12 dark:border-[#FFFFFF]/12 bg-[#090909]/[0.03] dark:bg-[#181818] p-3.5 text-left">
+                <p className="text-[11px] leading-relaxed text-[#090909]/70 dark:text-[#FFFFFF]/70">
+                  Leave empty to work 100% locally on this phone. Enter your own Supabase-backed Atelier server URL for live real-time sync across devices.
+                </p>
+                <input
+                  type="url"
+                  value={syncUrlInput}
+                  onChange={(e) => {
+                    setSyncUrlInput(e.target.value);
+                    setSyncStatusMsg(null);
+                  }}
+                  placeholder="https://your-atelier-server.com"
+                  className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-3 py-2 font-mono text-xs text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+                />
+                {syncStatusMsg && (
+                  <p className={`text-[11px] ${syncStatusMsg.ok ? 'text-[#16A34A]' : 'text-[#DC2626]'}`}>
+                    {syncStatusMsg.text}
+                  </p>
+                )}
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={async () => {
+                      setSyncBusy(true);
+                      const res = await testAndSaveSyncServer(syncUrlInput);
+                      setSyncBusy(false);
+                      setSyncStatusMsg({
+                        text: res.ok
+                          ? 'Connected! Sign in above to sync in real time.'
+                          : res.error || 'Connection failed.',
+                        ok: res.ok,
+                      });
+                    }}
+                    className="flex-1 rounded-xl bg-[#D4AF37] px-3 py-2 text-xs font-semibold text-[#090909] disabled:opacity-50"
+                  >
+                    {syncBusy ? 'Testing...' : 'Test & Connect'}
+                  </button>
+                  {syncServerUrl && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await disconnectSyncServer();
+                        setSyncUrlInput('');
+                        setSyncStatusMsg({ text: 'Switched to local on-device mode.', ok: true });
+                      }}
+                      className="rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 px-3 py-2 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]"
+                    >
+                      Local Only
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         )}
       </div>
     </div>

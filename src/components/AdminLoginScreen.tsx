@@ -72,8 +72,8 @@ export const AdminLoginScreen: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#090909] text-[#FFFFFF] flex items-center justify-center p-4">
-      <div className="relative w-full max-w-md rounded-3xl border border-[#D4AF37]/45 bg-[#FFFFFF] dark:bg-[#121212] p-7 sm:p-8 text-[#090909] dark:text-[#FFFFFF] shadow-2xl transition-colors duration-200">
+    <div className="min-h-[100dvh] bg-[#090909] text-[#FFFFFF] flex items-center justify-center px-3 py-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] overflow-y-auto">
+      <div className="relative w-full max-w-md rounded-3xl border border-[#D4AF37]/45 bg-[#FFFFFF] dark:bg-[#121212] p-5 sm:p-8 text-[#090909] dark:text-[#FFFFFF] shadow-2xl transition-colors duration-200">
         <button
           type="button"
           onClick={toggleTheme}

@@ -56,16 +56,26 @@ import {
 import {
   cancelStandaloneSubscription,
   changeStandalonePin,
+  getConfiguredSyncServerUrl,
   getStandaloneSubscriptionView,
   hasStandaloneDefaultPin,
   isEmbeddedNativeRuntime,
+  isOfflineStandaloneMode,
   loginStandaloneCompany,
   registerStandaloneCompany,
+  resolveApiUrl,
+  resolveWsUrl,
   saveStandaloneDefaultPin,
   selectStandalonePlan,
+  setConfiguredSyncServerUrl,
   submitStandalonePayment,
+  testSyncServerUrl,
   verifyStandaloneDefaultPin,
 } from '../utils/standaloneStore';
+
+function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  return fetch(resolveApiUrl(input), init);
+}
 
 export interface ActionResult {
   ok: boolean;
@@ -125,6 +135,10 @@ interface BusinessContextValue {
   changePin: (currentPin: string, newPin: string) => Promise<ActionResult>;
   resetLocalPinSetup: () => void;
   lockApp: () => void;
+  isNativeStandalone: boolean;
+  syncServerUrl: string;
+  testAndSaveSyncServer: (url: string) => Promise<ActionResult & { hasCloudDb?: boolean }>;
+  disconnectSyncServer: () => Promise<void>;
 
   // Live Rwanda Inflation
   rwandaInflation: RwandaInflationPayload | null;
@@ -424,6 +438,8 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [syncState, setSyncState] = useState<SyncConnectionState>('connecting');
   const [connectedDevices, setConnectedDevices] = useState<number>(1);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncServerUrl, setSyncServerUrl] = useState<string>(() => getConfiguredSyncServerUrl());
+  const isNativeStandalone = isEmbeddedNativeRuntime();
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => {
     const count = getPendingOpsCount();
     return count > 0 ? count : hasPendingOfflineSync() ? 1 : 0;
@@ -563,11 +579,11 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   useEffect(() => {
-    if (isEmbeddedNativeRuntime()) return;
+    if (isOfflineStandaloneMode()) return;
     let active = true;
     const fetchBranding = async () => {
       try {
-        const res = await fetch('/api/app/branding', { cache: 'no-store' });
+        const res = await apiFetch('/api/app/branding', { cache: 'no-store' });
         if (!res.ok) return;
         const payload = await res.json();
         if (active && payload?.systemName) {
@@ -666,7 +682,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const refreshAuthStatus = useCallback(async () => {
     setAuthLoading(true);
     setAuthError(null);
-    if (isEmbeddedNativeRuntime()) {
+    if (isOfflineStandaloneMode()) {
       setAuthStatus({
         hasPin: hasStandaloneDefaultPin(),
         envPinActive: false,
@@ -677,7 +693,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       return;
     }
     try {
-      const res = await fetch('/api/auth/status', { cache: 'no-store' });
+      const res = await apiFetch('/api/auth/status', { cache: 'no-store' });
       if (!res.ok) {
         throw new Error('Could not verify security lock status.');
       }
@@ -709,7 +725,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const shouldReplace =
           mode === 'replace' || pendingOps.some((op) => op.kind === 'replace-all');
 
-        const res = await fetch(shouldReplace ? '/api/business/state' : '/api/business/merge', {
+        const res = await apiFetch(shouldReplace ? '/api/business/state' : '/api/business/merge', {
           method: shouldReplace ? 'PUT' : 'POST',
           cache: 'no-store',
           headers: {
@@ -879,7 +895,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     async (token: string) => {
       const seqAtStart = localMutationSeqRef.current;
       try {
-        const res = await fetch('/api/business/state', {
+        const res = await apiFetch('/api/business/state', {
           cache: 'no-store',
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -911,13 +927,13 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const refreshRwandaInflation = useCallback(async (force = false) => {
-    if (isEmbeddedNativeRuntime()) return;
+    if (isOfflineStandaloneMode()) return;
     const token = authTokenRef.current;
     if (!token) return;
     setInflationLoading(true);
     setInflationError(null);
     try {
-      const res = await fetch(`/api/rwanda/inflation${force ? '?refresh=1' : ''}`, {
+      const res = await apiFetch(`/api/rwanda/inflation${force ? '?refresh=1' : ''}`, {
         cache: 'no-store',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -952,7 +968,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [authToken, inflationLiveEnabled, refreshRwandaInflation]);
 
   const refreshSubscription = useCallback(async () => {
-    if (isEmbeddedNativeRuntime()) {
+    if (isOfflineStandaloneMode()) {
       setSubscription(getStandaloneSubscriptionView(activeCompanyIdRef.current));
       return;
     }
@@ -960,7 +976,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!token) return;
     setSubscriptionLoading(true);
     try {
-      const res = await fetch('/api/platform/subscription', {
+      const res = await apiFetch('/api/platform/subscription', {
         cache: 'no-store',
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -976,14 +992,14 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const selectSubscriptionPlan = useCallback(async (monthsCovered: 6 | 12) => {
-    if (isEmbeddedNativeRuntime()) {
+    if (isOfflineStandaloneMode()) {
       setSubscription(selectStandalonePlan(activeCompanyIdRef.current, monthsCovered));
       return;
     }
     const token = authTokenRef.current;
     if (!token) return;
     try {
-      const res = await fetch('/api/platform/plan/select', {
+      const res = await apiFetch('/api/platform/plan/select', {
         method: 'POST',
         cache: 'no-store',
         headers: {
@@ -1005,7 +1021,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const cancelSubscription = useCallback(
     async (reason?: string): Promise<ActionResult> => {
-      if (isEmbeddedNativeRuntime()) {
+      if (isOfflineStandaloneMode()) {
         setSubscription(cancelStandaloneSubscription(activeCompanyIdRef.current, reason));
         showToast('Subscription cancelled on this device');
         return { ok: true };
@@ -1015,7 +1031,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, error: 'Unlock workspace while online to cancel your subscription.' };
       }
       try {
-        const res = await fetch('/api/platform/subscription/cancel', {
+        const res = await apiFetch('/api/platform/subscription/cancel', {
           method: 'POST',
           cache: 'no-store',
           headers: {
@@ -1053,7 +1069,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       method: BillingPaymentMethod;
       notes?: string;
     }): Promise<ActionResult> => {
-      if (isEmbeddedNativeRuntime()) {
+      if (isOfflineStandaloneMode()) {
         setSubscription(submitStandalonePayment(activeCompanyIdRef.current, input));
         showToast('Payment reference saved on this device');
         return { ok: true };
@@ -1063,7 +1079,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, error: 'Unlock workspace while online to submit payment proof.' };
       }
       try {
-        const res = await fetch('/api/platform/payments/submit', {
+        const res = await apiFetch('/api/platform/payments/submit', {
           method: 'POST',
           cache: 'no-store',
           headers: {
@@ -1099,7 +1115,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (authTokenRef.current) {
         headers.Authorization = `Bearer ${authTokenRef.current}`;
       }
-      const res = await fetch('/api/admin/auth/status', {
+      const res = await apiFetch('/api/admin/auth/status', {
         cache: 'no-store',
         headers,
       });
@@ -1128,7 +1144,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (authTokenRef.current) {
         headers.Authorization = `Bearer ${authTokenRef.current}`;
       }
-      const res = await fetch('/api/admin/overview', {
+      const res = await apiFetch('/api/admin/overview', {
         cache: 'no-store',
         headers,
       });
@@ -1159,7 +1175,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (authTokenRef.current) {
         headers.Authorization = `Bearer ${authTokenRef.current}`;
       }
-      const res = await fetch('/api/admin/overview', {
+      const res = await apiFetch('/api/admin/overview', {
         cache: 'no-store',
         headers,
       });
@@ -1195,7 +1211,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (authTokenRef.current) {
           headers.Authorization = `Bearer ${authTokenRef.current}`;
         }
-        const res = await fetch('/api/admin/auth/setup', {
+        const res = await apiFetch('/api/admin/auth/setup', {
           method: 'POST',
           cache: 'no-store',
           headers,
@@ -1235,7 +1251,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (authTokenRef.current) {
           headers.Authorization = `Bearer ${authTokenRef.current}`;
         }
-        const res = await fetch('/api/admin/auth/login', {
+        const res = await apiFetch('/api/admin/auth/login', {
           method: 'POST',
           cache: 'no-store',
           headers,
@@ -1275,7 +1291,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (authTokenRef.current) {
           headers.Authorization = `Bearer ${authTokenRef.current}`;
         }
-        const res = await fetch('/api/admin/auth/email', {
+        const res = await apiFetch('/api/admin/auth/email', {
           method: 'POST',
           cache: 'no-store',
           headers,
@@ -1328,7 +1344,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (authTokenRef.current) {
           headers.Authorization = `Bearer ${authTokenRef.current}`;
         }
-        const res = await fetch(url, {
+        const res = await apiFetch(url, {
           method,
           cache: 'no-store',
           headers,
@@ -1493,7 +1509,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const headers: Record<string, string> = { 'x-admin-token': aToken };
       if (authTokenRef.current) headers.Authorization = `Bearer ${authTokenRef.current}`;
-      const res = await fetch(`/api/admin/db-status${runWriteProbe ? '?probe=1' : ''}`, {
+      const res = await apiFetch(`/api/admin/db-status${runWriteProbe ? '?probe=1' : ''}`, {
         cache: 'no-store',
         headers,
       });
@@ -1518,7 +1534,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         'x-admin-token': aToken,
       };
       if (authTokenRef.current) headers.Authorization = `Bearer ${authTokenRef.current}`;
-      const res = await fetch('/api/admin/db-sync', {
+      const res = await apiFetch('/api/admin/db-sync', {
         method: 'POST',
         cache: 'no-store',
         headers,
@@ -1548,7 +1564,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const headers: Record<string, string> = { 'x-admin-token': aToken };
       if (authTokenRef.current) headers.Authorization = `Bearer ${authTokenRef.current}`;
-      const res = await fetch('/api/admin/db-migration-sql', {
+      const res = await apiFetch('/api/admin/db-migration-sql', {
         cache: 'no-store',
         headers,
       });
@@ -1628,7 +1644,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const controller = new AbortController();
       activeAbort = controller;
       try {
-        const res = await fetch('/api/admin/stream', {
+        const res = await apiFetch('/api/admin/stream', {
           method: 'GET',
           cache: 'no-store',
           headers: {
@@ -1695,7 +1711,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (stopped || !navigator.onLine || !adminTokenRef.current) return;
       if (document.visibilityState === 'hidden') return;
       try {
-        const res = await fetch('/api/admin/version', {
+        const res = await apiFetch('/api/admin/version', {
           cache: 'no-store',
           headers: { 'x-admin-token': adminTokenRef.current },
         });
@@ -1785,7 +1801,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   // Automatically upgrade an offline-unlocked installed PWA to live database sync once connectivity returns
   const attemptOfflineReconnect = useCallback(async (): Promise<boolean> => {
-    if (isEmbeddedNativeRuntime()) return false;
+    if (isOfflineStandaloneMode()) return false;
     if (!offlineUnlocked || authTokenRef.current || !navigator.onLine) {
       return Boolean(authTokenRef.current);
     }
@@ -1796,13 +1812,13 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     reconnectingSessionRef.current = true;
     try {
-      const statusRes = await fetch('/api/auth/status', { cache: 'no-store' });
+      const statusRes = await apiFetch('/api/auth/status', { cache: 'no-store' });
       if (!statusRes.ok) return false;
       const status = (await statusRes.json()) as AuthStatusInfo;
       setAuthStatus(status);
 
       const endpoint = status.hasPin ? '/api/auth/verify-pin' : '/api/auth/setup-pin';
-      const authRes = await fetch(endpoint, {
+      const authRes = await apiFetch(endpoint, {
         method: 'POST',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
@@ -1834,7 +1850,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [hydrateAndConnect, offlineUnlocked, showToast]);
 
   useEffect(() => {
-    if (!offlineUnlocked || isEmbeddedNativeRuntime()) return;
+    if (!offlineUnlocked || isOfflineStandaloneMode()) return;
     const onReconnectCheck = () => {
       if (!navigator.onLine) return;
       if (sessionPinRef.current) {
@@ -1877,8 +1893,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return;
       }
       setSyncState('connecting');
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+      const ws = new WebSocket(resolveWsUrl());
       wsRef.current = ws;
 
       ws.onopen = () => {
@@ -1994,7 +2009,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               brandingUpdatedAtRef.current &&
               msg.brandingUpdatedAt !== brandingUpdatedAtRef.current
             ) {
-              void fetch('/api/app/branding', { cache: 'no-store' })
+              void apiFetch('/api/app/branding', { cache: 'no-store' })
                 .then((res) => (res.ok ? res.json() : null))
                 .then((payload) => {
                   if (payload?.systemName) {
@@ -2273,7 +2288,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       pin: string;
       currency?: string;
     }): Promise<ActionResult> => {
-      if (isEmbeddedNativeRuntime()) {
+      if (isOfflineStandaloneMode()) {
         const result = await registerStandaloneCompany(input);
         if (!result.ok) {
           return { ok: false, error: result.error };
@@ -2303,7 +2318,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: true };
       }
       try {
-        const res = await fetch('/api/auth/register', {
+        const res = await apiFetch('/api/auth/register', {
           method: 'POST',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
@@ -2343,7 +2358,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const loginCompany = useCallback(
     async (input: { identifier?: string; pin: string }): Promise<ActionResult> => {
-      if (isEmbeddedNativeRuntime()) {
+      if (isOfflineStandaloneMode()) {
         const result = await loginStandaloneCompany(input);
         if (!result.ok) {
           return { ok: false, error: result.error };
@@ -2369,7 +2384,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: true };
       }
       try {
-        const res = await fetch('/api/auth/login', {
+        const res = await apiFetch('/api/auth/login', {
           method: 'POST',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
@@ -2435,7 +2450,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const setupPin = useCallback(
     async (pin: string): Promise<ActionResult> => {
-      if (isEmbeddedNativeRuntime()) {
+      if (isOfflineStandaloneMode()) {
         if (!/^\d{4,8}$/.test(pin)) {
           return { ok: false, error: 'PIN must be 4 to 8 numeric digits.' };
         }
@@ -2462,7 +2477,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: true };
       }
       try {
-        const res = await fetch('/api/auth/setup-pin', {
+        const res = await apiFetch('/api/auth/setup-pin', {
           method: 'POST',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
@@ -2500,7 +2515,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const unlockWithPin = useCallback(
     async (pin: string): Promise<ActionResult> => {
-      if (isEmbeddedNativeRuntime()) {
+      if (isOfflineStandaloneMode()) {
         const ok = await verifyStandaloneDefaultPin(pin);
         if (!ok) return { ok: false, error: 'Incorrect PIN. Please try again.' };
         setActiveStorageNamespace('rafotech');
@@ -2554,7 +2569,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
 
       try {
-        const res = await fetch('/api/auth/verify-pin', {
+        const res = await apiFetch('/api/auth/verify-pin', {
           method: 'POST',
           cache: 'no-store',
           headers: { 'Content-Type': 'application/json' },
@@ -2607,7 +2622,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const changePin = useCallback(
     async (currentPin: string, newPin: string): Promise<ActionResult> => {
-      if (isEmbeddedNativeRuntime()) {
+      if (isOfflineStandaloneMode()) {
         const result = await changeStandalonePin(activeCompanyIdRef.current, currentPin, newPin);
         if (!result.ok) return { ok: false, error: result.error };
         if (activeCompanyIdRef.current === 'rafotech') {
@@ -2621,7 +2636,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         return { ok: false, error: 'Unlock online workspace first to change PIN.' };
       }
       try {
-        const res = await fetch('/api/auth/change-pin', {
+        const res = await apiFetch('/api/auth/change-pin', {
           method: 'POST',
           cache: 'no-store',
           headers: {
@@ -2672,6 +2687,34 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, []);
 
+  const testAndSaveSyncServer = useCallback(
+    async (rawUrl: string): Promise<ActionResult & { hasCloudDb?: boolean }> => {
+      const check = await testSyncServerUrl(rawUrl);
+      if (!check.ok || !check.url) {
+        return { ok: false, error: check.error || 'Could not reach sync server.' };
+      }
+      setConfiguredSyncServerUrl(check.url);
+      setSyncServerUrl(check.url);
+      lockApp();
+      await refreshAuthStatus();
+      showToast(
+        check.hasCloudDb
+          ? 'Connected to live Supabase sync server — sign in to sync in real time'
+          : 'Connected to live sync server — sign in to sync in real time'
+      );
+      return { ok: true, hasCloudDb: check.hasCloudDb };
+    },
+    [lockApp, refreshAuthStatus, showToast]
+  );
+
+  const disconnectSyncServer = useCallback(async () => {
+    setConfiguredSyncServerUrl('');
+    setSyncServerUrl('');
+    lockApp();
+    await refreshAuthStatus();
+    showToast('Switched to standalone on-device storage', 'neutral');
+  }, [lockApp, refreshAuthStatus, showToast]);
+
   const persist = useCallback(
     (nextData: BusinessData, ops: PendingMutationOp[] = []): boolean => {
       const cid = activeCompanyIdRef.current;
@@ -2685,7 +2728,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       latestDataRef.current = nextData;
       setData(nextData);
 
-      if (isEmbeddedNativeRuntime()) {
+      if (isOfflineStandaloneMode()) {
         setPendingOfflineSync(false);
         setPendingSyncCount(0);
         setLastSyncedAt(new Date().toISOString());
@@ -4277,7 +4320,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     latestDataRef.current = empty;
     setData(empty);
     setStorageError(null);
-    if (isEmbeddedNativeRuntime()) {
+    if (isOfflineStandaloneMode()) {
       clearPendingOps();
       setPendingOfflineSync(false);
       setPendingSyncCount(0);
@@ -4329,6 +4372,10 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         changePin,
         resetLocalPinSetup,
         lockApp,
+        isNativeStandalone,
+        syncServerUrl,
+        testAndSaveSyncServer,
+        disconnectSyncServer,
         rwandaInflation,
         inflationLoading,
         inflationError,

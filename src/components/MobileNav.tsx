@@ -51,7 +51,7 @@ export const MobileNav: React.FC = () => {
   return (
     <>
       {/* Compact Mobile Top Header */}
-      <header className="no-print lg:hidden sticky top-0 z-30 flex h-14 items-center justify-between gap-2 bg-[#090909] px-4 text-[#FFFFFF] border-b border-[#D4AF37]/30">
+      <header className="no-print lg:hidden sticky top-0 z-30 flex min-h-[calc(3.5rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] items-center justify-between gap-2 bg-[#090909] px-3 sm:px-4 text-[#FFFFFF] border-b border-[#D4AF37]/30">
         <div className="flex items-center gap-2.5 min-w-0">
           <img
             src={data.settings.logoDataUrl || SYSTEM_LOGO_URL}
@@ -102,7 +102,7 @@ export const MobileNav: React.FC = () => {
             className="fixed inset-0 bg-[#090909]/70 backdrop-blur-[1px]"
             onClick={() => setDrawerOpen(false)}
           />
-          <div className="relative z-10 flex w-72 max-w-[82vw] flex-col bg-[#090909] text-[#FFFFFF] border-r border-[#D4AF37]/30 shadow-2xl">
+          <div className="relative z-10 flex w-72 max-w-[84vw] flex-col bg-[#090909] text-[#FFFFFF] border-r border-[#D4AF37]/30 shadow-2xl pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
             <div className="flex items-center justify-between px-5 py-4 border-b border-[#FFFFFF]/10">
               <div className="min-w-0">
                 <p className="truncate text-sm font-semibold text-[#FFFFFF]">
@@ -233,7 +233,7 @@ export const MobileNav: React.FC = () => {
 
       {/* Compact Mobile Bottom Quick Navigation */}
       <nav
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 flex h-14 items-center justify-around bg-[#090909] border-t border-[#D4AF37]/30 px-1"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-30 flex min-h-[calc(3.5rem+env(safe-area-inset-bottom))] pb-[env(safe-area-inset-bottom)] items-center justify-around bg-[#090909] border-t border-[#D4AF37]/30 px-1"
         aria-label="Quick mobile navigation"
       >
         {MOBILE_QUICK_IDS.map((id) => {

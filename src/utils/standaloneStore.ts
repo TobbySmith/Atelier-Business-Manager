@@ -9,6 +9,7 @@ import type {
 const STANDALONE_COMPANIES_KEY = 'atelier_standalone_companies_v1';
 const STANDALONE_PAYMENTS_KEY = 'atelier_standalone_payments_v1';
 const STANDALONE_PIN_KEY = 'atelier_standalone_pin_v1';
+const SYNC_SERVER_URL_KEY = 'atelier_sync_server_url_v1';
 
 const DEFAULT_SIX_MONTH_RWF = 100_000;
 const DEFAULT_YEARLY_RWF = 250_000;
@@ -46,6 +47,134 @@ export function isEmbeddedNativeRuntime(): boolean {
   const proto = window.location.protocol;
   if (proto === 'capacitor:' || proto === 'file:') return true;
   return false;
+}
+
+export function normalizeSyncServerUrl(raw: string): string | null {
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:') return parsed.origin;
+    if (parsed.protocol === 'http:') {
+      const h = parsed.hostname;
+      if (
+        h === 'localhost' ||
+        h === '127.0.0.1' ||
+        /^192\.168\.\d{1,3}\.\d{1,3}$/.test(h) ||
+        /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h)
+      ) {
+        return parsed.origin;
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function getConfiguredSyncServerUrl(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const raw = window.localStorage.getItem(SYNC_SERVER_URL_KEY) || '';
+    return normalizeSyncServerUrl(raw) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setConfiguredSyncServerUrl(raw: string): string | null {
+  if (typeof window === 'undefined') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    try {
+      window.localStorage.removeItem(SYNC_SERVER_URL_KEY);
+    } catch {
+      // ignore
+    }
+    return '';
+  }
+  const normalized = normalizeSyncServerUrl(trimmed);
+  if (!normalized) return null;
+  try {
+    window.localStorage.setItem(SYNC_SERVER_URL_KEY, normalized);
+  } catch {
+    // ignore
+  }
+  return normalized;
+}
+
+export function isOfflineStandaloneMode(): boolean {
+  return isEmbeddedNativeRuntime() && !getConfiguredSyncServerUrl();
+}
+
+export function resolveApiUrl(path: string): string {
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  if (!isEmbeddedNativeRuntime()) return path;
+  const base = getConfiguredSyncServerUrl();
+  if (!base) return path;
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+export function resolveWsUrl(): string {
+  if (isEmbeddedNativeRuntime()) {
+    const base = getConfiguredSyncServerUrl();
+    if (base) {
+      const parsed = new URL(base);
+      const proto = parsed.protocol === 'https:' ? 'wss:' : 'ws:';
+      return `${proto}//${parsed.host}/ws`;
+    }
+  }
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/ws`;
+}
+
+export async function testSyncServerUrl(raw: string): Promise<{
+  ok: boolean;
+  url?: string;
+  mode?: string;
+  hasCloudDb?: boolean;
+  error?: string;
+}> {
+  const normalized = normalizeSyncServerUrl(raw);
+  if (!normalized) {
+    return {
+      ok: false,
+      error: 'Enter a valid https:// server URL (or a local Wi-Fi http://192.168.x.x:45821 address).',
+    };
+  }
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(`${normalized}/api/health`, {
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      return { ok: false, error: `Server responded with HTTP ${res.status}.` };
+    }
+    const body = (await res.json()) as {
+      ok?: boolean;
+      app?: string;
+      mode?: string;
+      hasCloudDb?: boolean;
+    };
+    if (!body?.ok || body.app !== 'atelier-business-manager') {
+      return { ok: false, error: 'URL does not point to an Atelier Business Manager server.' };
+    }
+    return {
+      ok: true,
+      url: normalized,
+      mode: body.mode,
+      hasCloudDb: Boolean(body.hasCloudDb),
+    };
+  } catch {
+    return {
+      ok: false,
+      error: 'Could not reach that server. Check the URL and internet/Wi-Fi connection.',
+    };
+  } finally {
+    window.clearTimeout(timer);
+  }
 }
 
 function getDefaultConfig(): PlatformConfig {

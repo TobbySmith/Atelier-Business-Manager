@@ -17,7 +17,15 @@
     color: #090909;
     background-color: #FFFFFF;
     color-scheme: light;
+    -webkit-text-size-adjust: 100%;
+    overflow-x: clip;
     transition: background-color 200ms cubic-bezier(0.16, 1, 0.3, 1), color 200ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  body {
+    min-height: 100dvh;
+    overflow-x: clip;
+    overscroll-behavior-y: contain;
   }
 
   html.dark {
@@ -30,6 +38,7 @@
   [role="button"]:not([aria-disabled="true"]),
   select:not(:disabled) {
     cursor: pointer;
+    touch-action: manipulation;
   }
 
   *:focus-visible {

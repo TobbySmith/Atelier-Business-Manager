@@ -199,6 +199,10 @@
             setMsg(res.error || 'Could not connect to Supabase.', 'err');
             return;
           }
+          if (res.restarted === false) {
+            setMsg('Connected & saved! Close and reopen both Atelier windows to activate live Supabase sync.', 'ok');
+            return;
+          }
           setMsg('Connected! Restarting local engine with live Supabase sync...', 'ok');
           setTimeout(() => window.atelierDesktop.navigateTarget(mode), 600);
         } finally {

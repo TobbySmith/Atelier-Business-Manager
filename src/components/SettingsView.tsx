@@ -52,7 +52,19 @@ export const SettingsView: React.FC = () => {
     cancelSubscription,
     refreshSubscription,
     activeCompanyName,
+    isNativeStandalone,
+    syncServerUrl,
+    testAndSaveSyncServer,
+    disconnectSyncServer,
   } = useBusiness();
+
+  const [syncUrlDraft, setSyncUrlDraft] = useState(syncServerUrl || '');
+  const [syncCfgMsg, setSyncCfgMsg] = useState<string | null>(null);
+  const [syncCfgBusy, setSyncCfgBusy] = useState(false);
+
+  useEffect(() => {
+    setSyncUrlDraft(syncServerUrl || '');
+  }, [syncServerUrl]);
 
   useEffect(() => {
     void refreshSubscription();
@@ -457,27 +469,29 @@ export const SettingsView: React.FC = () => {
                     : 'Live Server + WebSocket Sync'}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65">Connection</span>
-                <span className="font-mono font-semibold text-[#D4AF37]">
-                  {syncState === 'live'
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65 shrink-0">Connection</span>
+                <span className="font-mono font-semibold text-[#D4AF37] text-right truncate">
+                  {isNativeStandalone && !syncServerUrl
+                    ? 'On-Device Local Storage'
+                    : syncState === 'live'
                     ? `Live · ${connectedDevices} active ${connectedDevices === 1 ? 'device' : 'devices'}`
                     : syncState === 'connecting'
                     ? 'Connecting...'
                     : 'Offline (Local Cache)'}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65">Database &amp; Device Queue</span>
-                <span className="font-mono font-semibold text-[#090909] dark:text-[#FFFFFF] tabular-nums">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65 shrink-0">Database &amp; Device Queue</span>
+                <span className="font-mono font-semibold text-[#090909] dark:text-[#FFFFFF] tabular-nums text-right">
                   {pendingSyncCount > 0
                     ? `${pendingSyncCount} ${pendingSyncCount === 1 ? 'change' : 'changes'} queued`
                     : 'All changes synced'}
                 </span>
               </div>
               {lastSyncedAt && (
-                <div className="flex items-center justify-between">
-                  <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65">Last Synced</span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65 shrink-0">Last Synced</span>
                   <span className="font-mono text-[#090909]/80 dark:text-[#FFFFFF]/80 tabular-nums">
                     {new Date(lastSyncedAt).toLocaleTimeString()}
                   </span>
@@ -485,8 +499,59 @@ export const SettingsView: React.FC = () => {
               )}
             </div>
 
+            {isNativeStandalone && (
+              <div className="rounded-xl border border-[#D4AF37]/35 bg-[#D4AF37]/5 p-3.5 space-y-2.5">
+                <p className="text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                  Live Real-Time Sync Server (Optional)
+                </p>
+                <p className="text-[11px] text-[#090909]/65 dark:text-[#FFFFFF]/65 leading-relaxed">
+                  Connect this phone APK to your Supabase-backed Atelier server URL for instant real-time sync with your Windows apps and other devices. Leave blank for offline on-device storage.
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="url"
+                    value={syncUrlDraft}
+                    onChange={(e) => {
+                      setSyncUrlDraft(e.target.value);
+                      setSyncCfgMsg(null);
+                    }}
+                    placeholder="https://your-atelier-server.com"
+                    className="flex-1 rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 font-mono text-xs text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    disabled={syncCfgBusy}
+                    onClick={async () => {
+                      setSyncCfgBusy(true);
+                      const res = await testAndSaveSyncServer(syncUrlDraft);
+                      setSyncCfgBusy(false);
+                      setSyncCfgMsg(res.ok ? 'Connected! Locking to sign in live.' : res.error || 'Failed to connect.');
+                    }}
+                    className="rounded-xl bg-[#D4AF37] px-3.5 py-2 text-xs font-semibold text-[#090909] shrink-0 disabled:opacity-50"
+                  >
+                    {syncCfgBusy ? 'Testing...' : 'Connect'}
+                  </button>
+                  {syncServerUrl && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await disconnectSyncServer();
+                        setSyncCfgMsg('Switched to on-device local mode.');
+                      }}
+                      className="rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 px-3 py-2 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] shrink-0"
+                    >
+                      Local Only
+                    </button>
+                  )}
+                </div>
+                {syncCfgMsg && (
+                  <p className="text-[11px] font-medium text-[#D4AF37]">{syncCfgMsg}</p>
+                )}
+              </div>
+            )}
+
             <p className="text-[11px] text-[#090909]/60 dark:text-[#FFFFFF]/60 leading-relaxed">
-              Changes made on your phone or computer merge and broadcast in real time when both apps are opened on the same Atelier Business Manager URL and unlocked with the same PIN.
+              Changes made on your phone or computer merge and broadcast in real time when connected to the same live Atelier server / Supabase database.
             </p>
 
             {authStatus?.envPinActive && (
