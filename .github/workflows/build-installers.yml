@@ -129,6 +129,42 @@ jobs:
           cp -f public/atelier-icon-512.png mobile/assets/icon-only.png
           cp -f public/atelier-icon-512.png mobile/assets/icon-foreground.png
           cp -f public/atelier-icon-512.png mobile/assets/splash.png
+          node -e "
+            const fs = require('fs');
+            const zlib = require('zlib');
+            const w = 1024, h = 1024;
+            const row = Buffer.alloc(1 + w * 4);
+            row[0] = 0;
+            for (let x = 0; x < w; x++) {
+              const o = 1 + x * 4;
+              row[o] = 0x09; row[o + 1] = 0x09; row[o + 2] = 0x09; row[o + 3] = 0xff;
+            }
+            const raw = Buffer.concat(Array(h).fill(row));
+            function crc32(buf) {
+              let c = 0xffffffff;
+              for (let i = 0; i < buf.length; i++) {
+                c ^= buf[i];
+                for (let j = 0; j < 8; j++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+              }
+              return (c ^ 0xffffffff) >>> 0;
+            }
+            function chunk(type, data) {
+              const len = Buffer.alloc(4); len.writeUInt32BE(data.length, 0);
+              const t = Buffer.from(type);
+              const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
+              return Buffer.concat([len, t, data, crc]);
+            }
+            const ihdr = Buffer.alloc(13);
+            ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+            ihdr[8] = 8; ihdr[9] = 6; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+            const png = Buffer.concat([
+              Buffer.from([137,80,78,71,13,10,26,10]),
+              chunk('IHDR', ihdr),
+              chunk('IDAT', zlib.deflateSync(raw)),
+              chunk('IEND', Buffer.alloc(0)),
+            ]);
+            fs.writeFileSync('mobile/assets/icon-background.png', png);
+          "
           if [ -n "${INPUT_SERVER_URL}" ]; then
             node -e "
               const fs = require('fs');
@@ -148,6 +184,18 @@ jobs:
           npm install --legacy-peer-deps --no-audit --no-fund
           npx cap add android
           npx capacitor-assets generate --android --iconBackgroundColor "#090909" --splashBackgroundColor "#090909" || true
+          if [ ! -f "android/app/src/main/res/mipmap-mdpi/ic_launcher_background.png" ]; then
+            node -e "
+              const fs = require('fs');
+              for (const f of ['android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml', 'android/app/src/main/res/mipmap-anydpi-v26/ic_launcher_round.xml']) {
+                if (fs.existsSync(f)) {
+                  let xml = fs.readFileSync(f, 'utf8');
+                  xml = xml.replace('@mipmap/ic_launcher_background', '@color/ic_launcher_background');
+                  fs.writeFileSync(f, xml);
+                }
+              }
+            "
+          fi
           npx cap sync android
           if [ -n "${ANDROID_HOME:-}" ]; then
             echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
