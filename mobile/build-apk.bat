@@ -2,19 +2,11 @@
 setlocal
 cd /d "%~dp0"
 
-set MODE=%1
-if "%MODE%"=="" set MODE=company
-
 echo Preparing Android assets from public\atelier-icon-512.png...
 if not exist "assets" mkdir "assets"
 copy /Y "..\public\atelier-icon-512.png" "assets\icon-only.png" >nul
 copy /Y "..\public\atelier-icon-512.png" "assets\icon-foreground.png" >nul
 copy /Y "..\public\atelier-icon-512.png" "assets\splash.png" >nul
-
-if /I "%MODE%"=="admin" (
-  echo Switching to standalone Atelier Admin Console config...
-  copy /Y "capacitor.admin.config.json" "capacitor.config.json" >nul
-)
 
 echo Installing Capacitor Android dependencies...
 call npm install --legacy-peer-deps

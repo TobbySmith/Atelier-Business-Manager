@@ -7,16 +7,26 @@ on:
         description: 'Live HTTPS backend URL (leave default to use current Atelier server)'
         required: false
         default: 'https://ais-pre-tzhulk6ut3bmlxwq652hns-102563743852.europe-west2.run.app'
-      build_windows:
-        description: 'Also rebuild Windows (.exe) installers'
+      build_windows_company:
+        description: 'Build Atelier Business Manager Windows (.exe)'
+        required: false
+        type: boolean
+        default: true
+      build_windows_admin:
+        description: 'Build Atelier Admin Console Windows (.exe)'
+        required: false
+        type: boolean
+        default: true
+      build_android_company:
+        description: 'Build Atelier Business Manager Android (.apk)'
         required: false
         type: boolean
         default: true
 
 jobs:
-  build-windows-exe:
-    name: Windows Installer (.exe)
-    if: ${{ inputs.build_windows != false }}
+  build-windows-company:
+    name: Company Windows Installer (.exe)
+    if: ${{ inputs.build_windows_company != false }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,7 +35,7 @@ jobs:
         with:
           node-version: 22
 
-      - name: Prepare Windows desktop icon & server URL
+      - name: Prepare icon & server URL
         shell: pwsh
         env:
           INPUT_SERVER_URL: ${{ inputs.server_url }}
@@ -40,35 +50,56 @@ jobs:
         working-directory: electron
         run: npm install --no-audit --no-fund
 
-      - name: Build Atelier Business Manager (.exe Setup + Portable)
+      - name: Build Company Windows Setup & Portable (.exe)
         working-directory: electron
         run: npm run dist:win
 
-      - name: Build standalone Atelier Admin Console (.exe Setup)
+      - name: Upload Company Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: Atelier-Company-Windows-EXE
+          path: electron/dist-win/*.exe
+
+  build-windows-admin:
+    name: Admin Console Windows Installer (.exe)
+    if: ${{ inputs.build_windows_admin != false }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Prepare icon & server URL
+        shell: pwsh
+        env:
+          INPUT_SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          Copy-Item -Force "public/atelier-icon-512.png" "electron/icon.png"
+          if ($env:INPUT_SERVER_URL -and $env:INPUT_SERVER_URL.Trim() -ne "") {
+            $url = $env:INPUT_SERVER_URL.Trim().TrimEnd('/')
+            (Get-Content "electron/main.cjs") -replace "const DEFAULT_SERVER_URL = '[^']+';", "const DEFAULT_SERVER_URL = '$url';" | Set-Content "electron/main.cjs"
+          }
+
+      - name: Install Electron dependencies
+        working-directory: electron
+        run: npm install --no-audit --no-fund
+
+      - name: Build standalone Admin Console Windows Setup (.exe)
         working-directory: electron
         run: npm run dist:win:admin
 
-      - name: Upload Windows installers
+      - name: Upload Admin Console Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: Atelier-Windows-EXE
-          path: |
-            electron/dist-win/*.exe
-            electron/dist-win-admin/*.exe
+          name: Atelier-Admin-Windows-EXE
+          path: electron/dist-win-admin/*.exe
 
-  build-android-apk:
-    name: Android APK (${{ matrix.variant.name }})
+  build-android-company:
+    name: Company Android APK (.apk)
+    if: ${{ inputs.build_android_company != false }}
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        variant:
-          - name: company
-            config: capacitor.config.json
-            artifact: Atelier-Business-Manager.apk
-          - name: admin
-            config: capacitor.admin.config.json
-            artifact: Atelier-Admin-Console.apk
     steps:
       - uses: actions/checkout@v4
 
@@ -93,23 +124,17 @@ jobs:
         shell: bash
         env:
           INPUT_SERVER_URL: ${{ inputs.server_url }}
-          VARIANT_NAME: ${{ matrix.variant.name }}
-          VARIANT_CONFIG: ${{ matrix.variant.config }}
         run: |
           mkdir -p mobile/assets
           cp -f public/atelier-icon-512.png mobile/assets/icon-only.png
           cp -f public/atelier-icon-512.png mobile/assets/icon-foreground.png
           cp -f public/atelier-icon-512.png mobile/assets/splash.png
-          if [ "${VARIANT_CONFIG}" != "capacitor.config.json" ]; then
-            cp -f "mobile/${VARIANT_CONFIG}" mobile/capacitor.config.json
-          fi
           if [ -n "${INPUT_SERVER_URL}" ]; then
             node -e "
               const fs = require('fs');
               const cleanUrl = process.env.INPUT_SERVER_URL.trim().replace(/\/+$/, '');
               const cfg = JSON.parse(fs.readFileSync('mobile/capacitor.config.json', 'utf8'));
-              const suffix = process.env.VARIANT_NAME === 'admin' ? '/admin' : '/';
-              cfg.server.url = cleanUrl + suffix;
+              cfg.server.url = cleanUrl + '/';
               if (!Array.isArray(cfg.server.allowNavigation)) cfg.server.allowNavigation = [];
               const host = new URL(cleanUrl).host;
               if (!cfg.server.allowNavigation.includes(host)) cfg.server.allowNavigation.push(host);
@@ -119,8 +144,6 @@ jobs:
 
       - name: Install Capacitor & build APK
         working-directory: mobile
-        env:
-          VARIANT_ARTIFACT: ${{ matrix.variant.artifact }}
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund
           npx cap add android
@@ -132,10 +155,10 @@ jobs:
           cd android
           chmod +x ./gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk "../${VARIANT_ARTIFACT}"
+          cp app/build/outputs/apk/debug/app-debug.apk ../Atelier-Business-Manager.apk
 
-      - name: Upload Android APK
+      - name: Upload Company Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: Atelier-Android-APK-${{ matrix.variant.name }}
-          path: mobile/${{ matrix.variant.artifact }}
+          name: Atelier-Android-APK
+          path: mobile/Atelier-Business-Manager.apk

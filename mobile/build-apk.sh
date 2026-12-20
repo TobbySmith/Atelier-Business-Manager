@@ -2,16 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-MODE="${1:-company}"
-
 mkdir -p assets
-cp ../public/atelier-icon-512.png assets/icon-only.png
-cp ../public/atelier-icon-512.png assets/icon-foreground.png
-cp ../public/atelier-icon-512.png assets/splash.png
-
-if [ "$MODE" = "admin" ]; then
-  cp capacitor.admin.config.json capacitor.config.json
-fi
+cp -f ../public/atelier-icon-512.png assets/icon-only.png
+cp -f ../public/atelier-icon-512.png assets/icon-foreground.png
+cp -f ../public/atelier-icon-512.png assets/splash.png
 
 npm install --legacy-peer-deps
 if [ ! -d "android" ]; then
