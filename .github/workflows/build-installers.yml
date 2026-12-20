@@ -37,8 +37,13 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
+          Write-Host "Building commit: ${{ github.sha }}"
           npm install --legacy-peer-deps --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "node_modules/react-is/package.json")) {
+            npm install --no-save --legacy-peer-deps react-is@^19.3.1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx --no-install esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
@@ -78,8 +83,13 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
+          Write-Host "Building commit: ${{ github.sha }}"
           npm install --legacy-peer-deps --no-audit --no-fund
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path "node_modules/react-is/package.json")) {
+            npm install --no-save --legacy-peer-deps react-is@^19.3.1
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
           npm run build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx --no-install esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
@@ -132,7 +142,11 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
+          echo "Building commit: ${{ github.sha }}"
           npm install --legacy-peer-deps --no-audit --no-fund
+          if [ ! -f "node_modules/react-is/package.json" ]; then
+            npm install --no-save --legacy-peer-deps react-is@^19.3.1
+          fi
           npm run build
           rm -rf mobile/www
           mkdir -p mobile/www
