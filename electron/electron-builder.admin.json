@@ -1,0 +1,37 @@
+{
+  "appId": "rw.atelier.adminconsole",
+  "productName": "Atelier Admin Console",
+  "directories": {
+    "output": "dist-win-admin"
+  },
+  "extraMetadata": {
+    "name": "atelier-admin-console-desktop",
+    "atelierMode": "admin"
+  },
+  "files": [
+    "main.cjs",
+    "preload.cjs",
+    "offline.html",
+    "package.json",
+    "icon.png"
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "nsis",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "icon.png",
+    "artifactName": "Atelier-Admin-Console-Setup-${version}.${ext}"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "Atelier Admin Console",
+    "uninstallDisplayName": "Atelier Admin Console"
+  }
+}

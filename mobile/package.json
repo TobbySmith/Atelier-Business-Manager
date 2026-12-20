@@ -1,0 +1,19 @@
+{
+  "name": "atelier-business-manager-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Capacitor Android packaging for Atelier Business Manager and standalone Admin Console (.apk)",
+  "scripts": {
+    "cap:add": "npx cap add android",
+    "cap:sync": "npx cap sync android",
+    "cap:open": "npx cap open android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.0.0",
+    "@capacitor/core": "^7.0.0"
+  },
+  "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^7.0.0"
+  }
+}

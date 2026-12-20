@@ -1,0 +1,129 @@
+name: Build Windows EXE & Android APK Installers
+
+on:
+  workflow_dispatch:
+    inputs:
+      server_url:
+        description: 'Live HTTPS backend URL (leave default to use current Atelier server)'
+        required: false
+        default: 'https://ais-pre-tzhulk6ut3bmlxwq652hns-102563743852.europe-west2.run.app'
+
+jobs:
+  build-windows-exe:
+    name: Windows Installer (.exe)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Prepare Windows desktop icon & server URL
+        shell: pwsh
+        env:
+          INPUT_SERVER_URL: ${{ inputs.server_url }}
+        run: |
+          Copy-Item -Force "public/atelier-icon-512.png" "electron/icon.png"
+          if ($env:INPUT_SERVER_URL -and $env:INPUT_SERVER_URL.Trim() -ne "") {
+            $url = $env:INPUT_SERVER_URL.Trim().TrimEnd('/')
+            (Get-Content "electron/main.cjs") -replace "const DEFAULT_SERVER_URL = '[^']+';", "const DEFAULT_SERVER_URL = '$url';" | Set-Content "electron/main.cjs"
+          }
+
+      - name: Install Electron dependencies
+        working-directory: electron
+        run: npm install --no-audit --no-fund
+
+      - name: Build Atelier Business Manager (.exe Setup + Portable)
+        working-directory: electron
+        run: npm run dist:win
+
+      - name: Build standalone Atelier Admin Console (.exe Setup)
+        working-directory: electron
+        run: npm run dist:win:admin
+
+      - name: Upload Windows installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: Atelier-Windows-EXE
+          path: |
+            electron/dist-win/*.exe
+            electron/dist-win-admin/*.exe
+
+  build-android-apk:
+    name: Android APK (${{ matrix.variant.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - name: company
+            config: capacitor.config.json
+            artifact: Atelier-Business-Manager.apk
+          - name: admin
+            config: capacitor.admin.config.json
+            artifact: Atelier-Admin-Console.apk
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Ensure Android SDK API 35 is installed
+        shell: bash
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ] && [ -x "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+            "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
+          fi
+
+      - name: Prepare Android icon & server URL
+        shell: bash
+        env:
+          INPUT_SERVER_URL: ${{ inputs.server_url }}
+          VARIANT_NAME: ${{ matrix.variant.name }}
+          VARIANT_CONFIG: ${{ matrix.variant.config }}
+        run: |
+          mkdir -p mobile/assets
+          cp public/atelier-icon-512.png mobile/assets/icon-only.png
+          cp public/atelier-icon-512.png mobile/assets/icon-foreground.png
+          cp public/atelier-icon-512.png mobile/assets/splash.png
+          cp "mobile/${VARIANT_CONFIG}" mobile/capacitor.config.json
+          if [ -n "${INPUT_SERVER_URL}" ]; then
+            node -e "
+              const fs = require('fs');
+              const cleanUrl = process.env.INPUT_SERVER_URL.trim().replace(/\/+$/, '');
+              const cfg = JSON.parse(fs.readFileSync('mobile/capacitor.config.json', 'utf8'));
+              const suffix = process.env.VARIANT_NAME === 'admin' ? '/admin' : '/';
+              cfg.server.url = cleanUrl + suffix;
+              const host = new URL(cleanUrl).host;
+              if (!cfg.server.allowNavigation.includes(host)) cfg.server.allowNavigation.push(host);
+              fs.writeFileSync('mobile/capacitor.config.json', JSON.stringify(cfg, null, 2));
+            "
+          fi
+
+      - name: Install Capacitor & build APK
+        working-directory: mobile
+        env:
+          VARIANT_ARTIFACT: ${{ matrix.variant.artifact }}
+        run: |
+          npm install --legacy-peer-deps --no-audit --no-fund
+          npx cap add android
+          npx capacitor-assets generate --android --iconBackgroundColor "#090909" --splashBackgroundColor "#090909" || true
+          npx cap sync android
+          cd android
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk "../${VARIANT_ARTIFACT}"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Atelier-Android-APK-${{ matrix.variant.name }}
+          path: mobile/${{ matrix.variant.artifact }}

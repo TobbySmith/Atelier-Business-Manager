@@ -1,0 +1,58 @@
+{
+  "name": "atelier-business-manager-desktop",
+  "version": "1.0.0",
+  "description": "Atelier Business Manager & Admin Console native Windows desktop application",
+  "main": "main.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "start:admin": "electron . --admin",
+    "dist:win": "electron-builder --win nsis portable",
+    "dist:win:admin": "electron-builder --win nsis --config electron-builder.admin.json"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.12"
+  },
+  "build": {
+    "appId": "rw.atelier.businessmanager",
+    "productName": "Atelier Business Manager",
+    "artifactName": "${productName}-${version}-${arch}.${ext}",
+    "directories": {
+      "output": "dist-win"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "offline.html",
+      "package.json",
+      "icon.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "icon.png",
+      "artifactName": "Atelier-Business-Manager-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Atelier Business Manager",
+      "uninstallDisplayName": "Atelier Business Manager"
+    },
+    "portable": {
+      "artifactName": "Atelier-Business-Manager-Portable-${version}.exe"
+    }
+  }
+}

@@ -7,3 +7,9 @@ coverage/
 .env*
 !.env.example
 .data/
+electron/dist-win/
+electron/dist-win-admin/
+mobile/android/
+mobile/assets/
+mobile/*.apk
+

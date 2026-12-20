@@ -1,0 +1,21 @@
+{
+  "appId": "rw.atelier.businessmanager",
+  "appName": "Atelier Business Manager",
+  "webDir": "www",
+  "backgroundColor": "#090909",
+  "server": {
+    "url": "https://ais-pre-tzhulk6ut3bmlxwq652hns-102563743852.europe-west2.run.app/",
+    "cleartext": false,
+    "androidScheme": "https",
+    "errorPath": "index.html",
+    "allowNavigation": [
+      "ais-pre-tzhulk6ut3bmlxwq652hns-102563743852.europe-west2.run.app",
+      "ais-dev-tzhulk6ut3bmlxwq652hns-102563743852.europe-west2.run.app"
+    ]
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}

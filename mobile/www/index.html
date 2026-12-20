@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <title>Atelier Business Manager</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: #090909;
+        color: #ffffff;
+        font-family: system-ui, -apple-system, sans-serif;
+      }
+      .card {
+        width: 100%;
+        max-width: 360px;
+        border-radius: 18px;
+        border: 1px solid rgba(212, 175, 55, 0.45);
+        background: #121212;
+        padding: 26px;
+        text-align: center;
+      }
+      .badge {
+        color: #d4af37;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        margin-bottom: 10px;
+      }
+      h1 {
+        margin: 0 0 10px;
+        font-size: 20px;
+      }
+      p {
+        margin: 0 0 20px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: rgba(255, 255, 255, 0.72);
+      }
+      button {
+        width: 100%;
+        border: none;
+        border-radius: 12px;
+        background: #d4af37;
+        color: #090909;
+        padding: 13px 16px;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge">Atelier Mobile</div>
+      <h1>Waiting for Connection</h1>
+      <p>
+        Please check your mobile data or Wi-Fi connection and tap Retry to open your live workspace.
+      </p>
+      <button onclick="window.location.reload()">Retry Connection</button>
+    </div>
+  </body>
+</html>
