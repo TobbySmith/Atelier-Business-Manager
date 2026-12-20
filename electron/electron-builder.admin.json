@@ -15,6 +15,16 @@
     "package.json",
     "icon.png"
   ],
+  "extraResources": [
+    {
+      "from": "server-bundle.mjs",
+      "to": "server-bundle.mjs"
+    },
+    {
+      "from": "dist",
+      "to": "dist"
+    }
+  ],
   "win": {
     "target": [
       {

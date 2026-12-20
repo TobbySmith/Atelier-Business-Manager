@@ -1,24 +1,20 @@
-name: Build Windows EXE & Android APK Installers
+name: Build Standalone Windows EXE & Android APK Installers
 
 on:
   workflow_dispatch:
     inputs:
-      server_url:
-        description: 'Live HTTPS backend URL (leave default to use current Atelier server)'
-        required: false
-        default: 'https://ais-pre-tzhulk6ut3bmlxwq652hns-102563743852.europe-west2.run.app'
       build_windows_company:
-        description: 'Build Atelier Business Manager Windows (.exe)'
+        description: 'Build standalone Atelier Business Manager Windows (.exe)'
         required: false
         type: boolean
         default: true
       build_windows_admin:
-        description: 'Build Atelier Admin Console Windows (.exe)'
+        description: 'Build standalone Atelier Admin Console Windows (.exe)'
         required: false
         type: boolean
         default: true
       build_android_company:
-        description: 'Build Atelier Business Manager Android (.apk)'
+        description: 'Build standalone Atelier Business Manager Android (.apk)'
         required: false
         type: boolean
         default: true
@@ -35,22 +31,21 @@ jobs:
         with:
           node-version: 22
 
-      - name: Prepare icon & server URL
+      - name: Build web app & bundle standalone local backend
         shell: pwsh
-        env:
-          INPUT_SERVER_URL: ${{ inputs.server_url }}
         run: |
+          npm install --no-audit --no-fund
+          npm run build
+          npx esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          if (Test-Path "electron/dist") { Remove-Item -Recurse -Force "electron/dist" }
+          Copy-Item -Recurse -Force "dist" "electron/dist"
           Copy-Item -Force "public/atelier-icon-512.png" "electron/icon.png"
-          if ($env:INPUT_SERVER_URL -and $env:INPUT_SERVER_URL.Trim() -ne "") {
-            $url = $env:INPUT_SERVER_URL.Trim().TrimEnd('/')
-            (Get-Content "electron/main.cjs") -replace "const DEFAULT_SERVER_URL = '[^']+';", "const DEFAULT_SERVER_URL = '$url';" | Set-Content "electron/main.cjs"
-          }
 
       - name: Install Electron dependencies
         working-directory: electron
         run: npm install --no-audit --no-fund
 
-      - name: Build Company Windows Setup & Portable (.exe)
+      - name: Build standalone Company Windows Setup & Portable (.exe)
         working-directory: electron
         run: npm run dist:win
 
@@ -71,16 +66,15 @@ jobs:
         with:
           node-version: 22
 
-      - name: Prepare icon & server URL
+      - name: Build web app & bundle standalone local backend
         shell: pwsh
-        env:
-          INPUT_SERVER_URL: ${{ inputs.server_url }}
         run: |
+          npm install --no-audit --no-fund
+          npm run build
+          npx esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          if (Test-Path "electron/dist") { Remove-Item -Recurse -Force "electron/dist" }
+          Copy-Item -Recurse -Force "dist" "electron/dist"
           Copy-Item -Force "public/atelier-icon-512.png" "electron/icon.png"
-          if ($env:INPUT_SERVER_URL -and $env:INPUT_SERVER_URL.Trim() -ne "") {
-            $url = $env:INPUT_SERVER_URL.Trim().TrimEnd('/')
-            (Get-Content "electron/main.cjs") -replace "const DEFAULT_SERVER_URL = '[^']+';", "const DEFAULT_SERVER_URL = '$url';" | Set-Content "electron/main.cjs"
-          }
 
       - name: Install Electron dependencies
         working-directory: electron
@@ -120,11 +114,14 @@ jobs:
             "${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0"
           fi
 
-      - name: Prepare Android icon & server URL
+      - name: Build standalone web app & embed into Android assets
         shell: bash
-        env:
-          INPUT_SERVER_URL: ${{ inputs.server_url }}
         run: |
+          npm install --no-audit --no-fund
+          npm run build
+          rm -rf mobile/www
+          mkdir -p mobile/www
+          cp -rf dist/. mobile/www/
           mkdir -p mobile/assets
           cp -f public/atelier-icon-512.png mobile/assets/icon-only.png
           cp -f public/atelier-icon-512.png mobile/assets/icon-foreground.png
@@ -165,20 +162,8 @@ jobs:
             ]);
             fs.writeFileSync('mobile/assets/icon-background.png', png);
           "
-          if [ -n "${INPUT_SERVER_URL}" ]; then
-            node -e "
-              const fs = require('fs');
-              const cleanUrl = process.env.INPUT_SERVER_URL.trim().replace(/\/+$/, '');
-              const cfg = JSON.parse(fs.readFileSync('mobile/capacitor.config.json', 'utf8'));
-              cfg.server.url = cleanUrl + '/';
-              if (!Array.isArray(cfg.server.allowNavigation)) cfg.server.allowNavigation = [];
-              const host = new URL(cleanUrl).host;
-              if (!cfg.server.allowNavigation.includes(host)) cfg.server.allowNavigation.push(host);
-              fs.writeFileSync('mobile/capacitor.config.json', JSON.stringify(cfg, null, 2));
-            "
-          fi
 
-      - name: Install Capacitor & build APK
+      - name: Install Capacitor & build standalone APK
         working-directory: mobile
         run: |
           npm install --legacy-peer-deps --no-audit --no-fund

@@ -53,6 +53,19 @@ import {
   PendingMutationOp,
   reconcileBusinessData,
 } from '../utils/syncEngine';
+import {
+  cancelStandaloneSubscription,
+  changeStandalonePin,
+  getStandaloneSubscriptionView,
+  hasStandaloneDefaultPin,
+  isEmbeddedNativeRuntime,
+  loginStandaloneCompany,
+  registerStandaloneCompany,
+  saveStandaloneDefaultPin,
+  selectStandalonePlan,
+  submitStandalonePayment,
+  verifyStandaloneDefaultPin,
+} from '../utils/standaloneStore';
 
 export interface ActionResult {
   ok: boolean;
@@ -550,6 +563,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   useEffect(() => {
+    if (isEmbeddedNativeRuntime()) return;
     let active = true;
     const fetchBranding = async () => {
       try {
@@ -652,6 +666,16 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const refreshAuthStatus = useCallback(async () => {
     setAuthLoading(true);
     setAuthError(null);
+    if (isEmbeddedNativeRuntime()) {
+      setAuthStatus({
+        hasPin: hasStandaloneDefaultPin(),
+        envPinActive: false,
+        syncProvider: 'server-ws',
+      });
+      setLocalPinReady(hasStandaloneDefaultPin());
+      setAuthLoading(false);
+      return;
+    }
     try {
       const res = await fetch('/api/auth/status', { cache: 'no-store' });
       if (!res.ok) {
@@ -887,6 +911,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const refreshRwandaInflation = useCallback(async (force = false) => {
+    if (isEmbeddedNativeRuntime()) return;
     const token = authTokenRef.current;
     if (!token) return;
     setInflationLoading(true);
@@ -927,6 +952,10 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [authToken, inflationLiveEnabled, refreshRwandaInflation]);
 
   const refreshSubscription = useCallback(async () => {
+    if (isEmbeddedNativeRuntime()) {
+      setSubscription(getStandaloneSubscriptionView(activeCompanyIdRef.current));
+      return;
+    }
     const token = authTokenRef.current;
     if (!token) return;
     setSubscriptionLoading(true);
@@ -947,6 +976,10 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, []);
 
   const selectSubscriptionPlan = useCallback(async (monthsCovered: 6 | 12) => {
+    if (isEmbeddedNativeRuntime()) {
+      setSubscription(selectStandalonePlan(activeCompanyIdRef.current, monthsCovered));
+      return;
+    }
     const token = authTokenRef.current;
     if (!token) return;
     try {
@@ -972,6 +1005,11 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const cancelSubscription = useCallback(
     async (reason?: string): Promise<ActionResult> => {
+      if (isEmbeddedNativeRuntime()) {
+        setSubscription(cancelStandaloneSubscription(activeCompanyIdRef.current, reason));
+        showToast('Subscription cancelled on this device');
+        return { ok: true };
+      }
       const token = authTokenRef.current;
       if (!token) {
         return { ok: false, error: 'Unlock workspace while online to cancel your subscription.' };
@@ -1015,6 +1053,11 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       method: BillingPaymentMethod;
       notes?: string;
     }): Promise<ActionResult> => {
+      if (isEmbeddedNativeRuntime()) {
+        setSubscription(submitStandalonePayment(activeCompanyIdRef.current, input));
+        showToast('Payment reference saved on this device');
+        return { ok: true };
+      }
       const token = authTokenRef.current;
       if (!token) {
         return { ok: false, error: 'Unlock workspace while online to submit payment proof.' };
@@ -1742,6 +1785,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   // Automatically upgrade an offline-unlocked installed PWA to live database sync once connectivity returns
   const attemptOfflineReconnect = useCallback(async (): Promise<boolean> => {
+    if (isEmbeddedNativeRuntime()) return false;
     if (!offlineUnlocked || authTokenRef.current || !navigator.onLine) {
       return Boolean(authTokenRef.current);
     }
@@ -1790,7 +1834,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [hydrateAndConnect, offlineUnlocked, showToast]);
 
   useEffect(() => {
-    if (!offlineUnlocked) return;
+    if (!offlineUnlocked || isEmbeddedNativeRuntime()) return;
     const onReconnectCheck = () => {
       if (!navigator.onLine) return;
       if (sessionPinRef.current) {
@@ -2229,6 +2273,35 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       pin: string;
       currency?: string;
     }): Promise<ActionResult> => {
+      if (isEmbeddedNativeRuntime()) {
+        const result = await registerStandaloneCompany(input);
+        if (!result.ok) {
+          return { ok: false, error: result.error };
+        }
+        const freshData = createEmptyBusinessData(
+          result.companyName,
+          (input.currency || 'RWF').toUpperCase()
+        );
+        saveBusinessData(freshData, result.companyId);
+        setActiveStorageNamespace(result.companyId);
+        activeCompanyIdRef.current = result.companyId;
+        activeCompanyNameRef.current = result.companyName;
+        setActiveCompanyId(result.companyId);
+        setActiveCompanyName(result.companyName);
+        setAuthMethod('company');
+        latestDataRef.current = freshData;
+        setData(freshData);
+        setSubscription(result.subscription);
+        setActiveSection('dashboard');
+        setPendingOfflineSync(false);
+        setPendingSyncCount(0);
+        setOfflineUnlocked(true);
+        setSyncState('offline');
+        setAuthError(null);
+        setLastSyncedAt(new Date().toISOString());
+        showToast(`Welcome, ${result.companyName}! Stored privately on this device.`);
+        return { ok: true };
+      }
       try {
         const res = await fetch('/api/auth/register', {
           method: 'POST',
@@ -2270,6 +2343,31 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const loginCompany = useCallback(
     async (input: { identifier?: string; pin: string }): Promise<ActionResult> => {
+      if (isEmbeddedNativeRuntime()) {
+        const result = await loginStandaloneCompany(input);
+        if (!result.ok) {
+          return { ok: false, error: result.error };
+        }
+        setActiveStorageNamespace(result.companyId);
+        activeCompanyIdRef.current = result.companyId;
+        activeCompanyNameRef.current = result.companyName;
+        setActiveCompanyId(result.companyId);
+        setActiveCompanyName(result.companyName);
+        setAuthMethod(result.method);
+        const cached = loadBusinessData(result.companyId).data;
+        latestDataRef.current = cached;
+        setData(cached);
+        setSubscription(result.subscription);
+        setActiveSection('dashboard');
+        setPendingOfflineSync(false);
+        setPendingSyncCount(0);
+        setOfflineUnlocked(true);
+        setSyncState('offline');
+        setAuthError(null);
+        setLastSyncedAt(new Date().toISOString());
+        showToast(`Signed in to ${result.companyName}`);
+        return { ok: true };
+      }
       try {
         const res = await fetch('/api/auth/login', {
           method: 'POST',
@@ -2337,6 +2435,32 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const setupPin = useCallback(
     async (pin: string): Promise<ActionResult> => {
+      if (isEmbeddedNativeRuntime()) {
+        if (!/^\d{4,8}$/.test(pin)) {
+          return { ok: false, error: 'PIN must be 4 to 8 numeric digits.' };
+        }
+        await saveStandaloneDefaultPin(pin);
+        await saveLocalPinVerifier(pin);
+        setLocalPinReady(true);
+        setAuthStatus({ hasPin: true, envPinActive: false, syncProvider: 'server-ws' });
+        setActiveStorageNamespace('rafotech');
+        activeCompanyIdRef.current = 'rafotech';
+        activeCompanyNameRef.current = 'Rafotech';
+        setActiveCompanyId('rafotech');
+        setActiveCompanyName('Rafotech');
+        setAuthMethod('pin');
+        const cached = loadBusinessData('rafotech').data;
+        latestDataRef.current = cached;
+        setData(cached);
+        setSubscription(getStandaloneSubscriptionView('rafotech'));
+        setPendingOfflineSync(false);
+        setPendingSyncCount(0);
+        setOfflineUnlocked(true);
+        setSyncState('offline');
+        setAuthError(null);
+        setLastSyncedAt(new Date().toISOString());
+        return { ok: true };
+      }
       try {
         const res = await fetch('/api/auth/setup-pin', {
           method: 'POST',
@@ -2376,6 +2500,27 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const unlockWithPin = useCallback(
     async (pin: string): Promise<ActionResult> => {
+      if (isEmbeddedNativeRuntime()) {
+        const ok = await verifyStandaloneDefaultPin(pin);
+        if (!ok) return { ok: false, error: 'Incorrect PIN. Please try again.' };
+        setActiveStorageNamespace('rafotech');
+        activeCompanyIdRef.current = 'rafotech';
+        activeCompanyNameRef.current = 'Rafotech';
+        setActiveCompanyId('rafotech');
+        setActiveCompanyName('Rafotech');
+        setAuthMethod('pin');
+        const cached = loadBusinessData('rafotech').data;
+        latestDataRef.current = cached;
+        setData(cached);
+        setSubscription(getStandaloneSubscriptionView('rafotech'));
+        setPendingOfflineSync(false);
+        setPendingSyncCount(0);
+        setOfflineUnlocked(true);
+        setSyncState('offline');
+        setAuthError(null);
+        setLastSyncedAt(new Date().toISOString());
+        return { ok: true };
+      }
       // If the server restarted cleanly without a stored PIN yet, verify the user's previously
       // created PIN locally and automatically re-sync it with the server.
       if (authStatus && !authStatus.hasPin && hasLocalPinVerifier()) {
@@ -2462,6 +2607,16 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const changePin = useCallback(
     async (currentPin: string, newPin: string): Promise<ActionResult> => {
+      if (isEmbeddedNativeRuntime()) {
+        const result = await changeStandalonePin(activeCompanyIdRef.current, currentPin, newPin);
+        if (!result.ok) return { ok: false, error: result.error };
+        if (activeCompanyIdRef.current === 'rafotech') {
+          await saveLocalPinVerifier(newPin);
+          setLocalPinReady(true);
+        }
+        showToast('Security PIN updated');
+        return { ok: true };
+      }
       if (!authTokenRef.current) {
         return { ok: false, error: 'Unlock online workspace first to change PIN.' };
       }
@@ -2530,13 +2685,19 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       latestDataRef.current = nextData;
       setData(nextData);
 
-      if (ops.length > 0) {
-        const queued = appendPendingOps(ops);
-        setPendingSyncCount(queued.length);
+      if (isEmbeddedNativeRuntime()) {
+        setPendingOfflineSync(false);
+        setPendingSyncCount(0);
+        setLastSyncedAt(new Date().toISOString());
       } else {
-        setPendingSyncCount((prev) => Math.max(prev, getPendingOpsCount() || 1));
+        if (ops.length > 0) {
+          const queued = appendPendingOps(ops);
+          setPendingSyncCount(queued.length);
+        } else {
+          setPendingSyncCount((prev) => Math.max(prev, getPendingOpsCount() || 1));
+        }
+        setPendingOfflineSync(true);
       }
-      setPendingOfflineSync(true);
 
       bcRef.current?.postMessage({
         sourceClientId: clientIdRef.current,
@@ -4116,9 +4277,15 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     latestDataRef.current = empty;
     setData(empty);
     setStorageError(null);
-    appendPendingOps([{ kind: 'replace-all', timestamp: Date.now() }]);
-    setPendingOfflineSync(true);
-    setPendingSyncCount(getPendingOpsCount());
+    if (isEmbeddedNativeRuntime()) {
+      clearPendingOps();
+      setPendingOfflineSync(false);
+      setPendingSyncCount(0);
+    } else {
+      appendPendingOps([{ kind: 'replace-all', timestamp: Date.now() }]);
+      setPendingOfflineSync(true);
+      setPendingSyncCount(getPendingOpsCount());
+    }
     bcRef.current?.postMessage({
       sourceClientId: clientIdRef.current,
       companyId: cid,

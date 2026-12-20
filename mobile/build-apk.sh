@@ -2,6 +2,18 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+echo "Building standalone Atelier web bundle (dist/)..."
+(
+  cd ..
+  npm install --no-audit --no-fund
+  npm run build
+)
+
+echo "Embedding compiled web assets into mobile/www/..."
+rm -rf www
+mkdir -p www
+cp -rf ../dist/. www/
+
 mkdir -p assets
 cp -f ../public/atelier-icon-512.png assets/icon-only.png
 cp -f ../public/atelier-icon-512.png assets/icon-foreground.png
@@ -16,7 +28,7 @@ node -e "
   fs.writeFileSync('assets/icon-background.png', Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]), ch('IHDR', ih), ch('IDAT', zlib.deflateSync(Buffer.concat(Array(h).fill(row)))), ch('IEND', Buffer.alloc(0))]));
 "
 
-npm install --legacy-peer-deps
+npm install --legacy-peer-deps --no-audit --no-fund
 if [ ! -d "android" ]; then
   npx cap add android
 fi
@@ -36,4 +48,4 @@ cd android
 chmod +x ./gradlew
 ./gradlew assembleDebug
 
-echo "APK ready at: $(pwd)/app/build/outputs/apk/debug/app-debug.apk"
+echo "Standalone APK ready at: $(pwd)/app/build/outputs/apk/debug/app-debug.apk"

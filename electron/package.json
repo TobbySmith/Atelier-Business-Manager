@@ -1,7 +1,7 @@
 {
   "name": "atelier-business-manager-desktop",
-  "version": "1.0.0",
-  "description": "Atelier Business Manager & Admin Console native Windows desktop application",
+  "version": "2.0.0",
+  "description": "Atelier Business Manager standalone Windows desktop application",
   "main": "main.cjs",
   "private": true,
   "scripts": {
@@ -27,6 +27,16 @@
       "offline.html",
       "package.json",
       "icon.png"
+    ],
+    "extraResources": [
+      {
+        "from": "server-bundle.mjs",
+        "to": "server-bundle.mjs"
+      },
+      {
+        "from": "dist",
+        "to": "dist"
+      }
     ],
     "win": {
       "target": [

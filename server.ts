@@ -55,7 +55,9 @@ dotenv.config();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
-const DATA_DIR = path.resolve(__dirname, '.data');
+const DATA_DIR = process.env.ATELIER_DATA_DIR
+  ? path.resolve(process.env.ATELIER_DATA_DIR)
+  : path.resolve(__dirname, '.data');
 const DATA_FILE = path.resolve(DATA_DIR, 'business-data.json');
 const SYNC_META_FILE = path.resolve(DATA_DIR, 'sync-meta.json');
 const AUTH_FILE = path.resolve(DATA_DIR, 'auth.json');
@@ -3908,6 +3910,11 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.get('/api/health', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ ok: true, app: 'atelier-business-manager', mode: isSupabaseEnabled ? 'cloud' : 'standalone-local' });
+  });
+
   // Safe non-sensitive DB schema & realtime health diagnostic (no secrets, URLs, or row data)
   app.get('/api/health/db', async (_req, res) => {
     try {
@@ -4189,7 +4196,9 @@ export class ErrorOverlay extends BaseElement {}
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
+    const distDir = process.env.ATELIER_DIST_DIR
+      ? path.resolve(process.env.ATELIER_DIST_DIR)
+      : path.resolve(__dirname, 'dist');
     app.use(
       express.static(distDir, {
         setHeaders: (res, filePath) => {
@@ -4219,8 +4228,11 @@ export class ErrorOverlay extends BaseElement {}
     });
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`Atelier Business Manager server running on http://0.0.0.0:${PORT}`);
+  const HOST = process.env.ATELIER_HOST?.trim() || '0.0.0.0';
+  httpServer.listen(PORT, HOST, () => {
+    const addr = httpServer.address();
+    const boundPort = typeof addr === 'object' && addr && 'port' in addr ? addr.port : PORT;
+    console.log(`Atelier Business Manager server running on http://${HOST}:${boundPort}`);
   });
 }
 

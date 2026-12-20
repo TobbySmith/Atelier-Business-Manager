@@ -1,14 +1,41 @@
 const { app, BrowserWindow, Menu, ipcMain, shell, dialog, session } = require('electron');
+const { spawn } = require('node:child_process');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
+const http = require('node:http');
 const path = require('node:path');
 
-const DEFAULT_SERVER_URL = 'https://ais-pre-tzhulk6ut3bmlxwq652hns-102563743852.europe-west2.run.app';
+const DEFAULT_LOCAL_PORT = 45821;
 const pkg = require('./package.json');
 const IS_ADMIN_APP =
   process.argv.includes('--admin') || pkg.atelierMode === 'admin';
 
+let mainWindow = null;
+let adminWindow = null;
+let localServerProcess = null;
+let activeLocalBaseUrl = null;
+let activeServerOrigin = null;
+
+function getSharedDataDir() {
+  return path.join(app.getPath('appData'), 'AtelierBusinessManager', 'data');
+}
+
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'server-config.json');
+}
+
+function getOrCreateSessionSecret(dataDir) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const secretPath = path.join(dataDir, 'session.secret');
+  try {
+    const existing = fs.readFileSync(secretPath, 'utf-8').trim();
+    if (existing.length >= 32) return existing;
+  } catch {
+    // create below
+  }
+  const created = crypto.randomBytes(32).toString('hex');
+  fs.writeFileSync(secretPath, created, { encoding: 'utf-8', mode: 0o600 });
+  return created;
 }
 
 function normalizeServerUrl(raw) {
@@ -30,29 +57,223 @@ function normalizeServerUrl(raw) {
   }
 }
 
-function loadServerUrl() {
+function loadCustomRemoteUrl() {
   const envUrl = normalizeServerUrl(process.env.ATELIER_SERVER_URL);
   if (envUrl) return envUrl;
   try {
     const raw = fs.readFileSync(getConfigPath(), 'utf-8');
     const parsed = JSON.parse(raw);
-    return normalizeServerUrl(parsed.serverUrl) || DEFAULT_SERVER_URL;
+    return normalizeServerUrl(parsed.remoteServerUrl);
   } catch {
-    return DEFAULT_SERVER_URL;
+    return null;
   }
 }
 
-function saveServerUrl(url) {
-  const safe = normalizeServerUrl(url);
-  if (!safe) return null;
+function saveCustomRemoteUrl(url) {
   fs.mkdirSync(app.getPath('userData'), { recursive: true });
-  fs.writeFileSync(getConfigPath(), JSON.stringify({ serverUrl: safe }, null, 2), 'utf-8');
-  return safe;
+  if (!url || !String(url).trim()) {
+    try {
+      fs.unlinkSync(getConfigPath());
+    } catch {
+      // ignore
+    }
+    return { ok: true, mode: 'local', serverUrl: activeLocalBaseUrl || `http://127.0.0.1:${DEFAULT_LOCAL_PORT}` };
+  }
+  const safe = normalizeServerUrl(url);
+  if (!safe) {
+    return { ok: false, error: 'Please enter a valid https:// URL (or leave empty to use the on-device local database).' };
+  }
+  fs.writeFileSync(getConfigPath(), JSON.stringify({ remoteServerUrl: safe }, null, 2), 'utf-8');
+  return { ok: true, mode: 'remote', serverUrl: safe };
 }
 
-function buildTargetUrl(mode) {
-  const base = loadServerUrl();
-  return mode === 'admin' ? `${base}/admin` : `${base}/`;
+function resolveEmbeddedPaths() {
+  const candidates = [
+    {
+      bundle: path.join(process.resourcesPath || '', 'server-bundle.mjs'),
+      dist: path.join(process.resourcesPath || '', 'dist'),
+    },
+    {
+      bundle: path.join(__dirname, 'server-bundle.mjs'),
+      dist: path.join(__dirname, 'dist'),
+    },
+  ];
+  for (const c of candidates) {
+    if (c.bundle && fs.existsSync(c.bundle) && fs.existsSync(c.dist)) {
+      return c;
+    }
+  }
+  return null;
+}
+
+function checkHealth(baseUrl, timeoutMs = 900) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (ok) => {
+      if (!settled) {
+        settled = true;
+        resolve(ok);
+      }
+    };
+    try {
+      const req = http.get(`${baseUrl}/api/health`, { timeout: timeoutMs }, (res) => {
+        let body = '';
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          if (res.statusCode !== 200) return done(false);
+          try {
+            const parsed = JSON.parse(body);
+            done(Boolean(parsed && parsed.ok && parsed.app === 'atelier-business-manager'));
+          } catch {
+            done(false);
+          }
+        });
+      });
+      req.on('error', () => done(false));
+      req.on('timeout', () => {
+        req.destroy();
+        done(false);
+      });
+    } catch {
+      done(false);
+    }
+  });
+}
+
+async function waitForHealth(baseUrl, attempts = 50, delayMs = 200) {
+  for (let i = 0; i < attempts; i++) {
+    if (await checkHealth(baseUrl)) return true;
+    await new Promise((r) => setTimeout(r, delayMs));
+  }
+  return false;
+}
+
+function spawnEmbeddedServer(bundlePath, distDir, port) {
+  const dataDir = getSharedDataDir();
+  const sessionSecret = getOrCreateSessionSecret(dataDir);
+
+  return new Promise((resolve, reject) => {
+    let resolvedUrl = port > 0 ? `http://127.0.0.1:${port}` : null;
+    let stderrBuf = '';
+
+    const child = spawn(process.execPath, [bundlePath], {
+      env: {
+        ...process.env,
+        ELECTRON_RUN_AS_NODE: '1',
+        NODE_ENV: 'production',
+        PORT: String(port),
+        ATELIER_HOST: '127.0.0.1',
+        ATELIER_DATA_DIR: dataDir,
+        ATELIER_DIST_DIR: distDir,
+        SESSION_SECRET: sessionSecret,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    let settled = false;
+    const finish = (err, info) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(info);
+    };
+
+    child.stdout.on('data', (chunk) => {
+      const text = chunk.toString('utf-8');
+      const m = text.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+      if (m) {
+        resolvedUrl = `http://127.0.0.1:${m[1]}`;
+        finish(null, { child, url: resolvedUrl });
+      }
+    });
+
+    child.stderr.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf-8');
+    });
+
+    child.once('error', (err) => finish(err));
+    child.once('exit', (code) => {
+      if (localServerProcess === child) {
+        localServerProcess = null;
+      }
+      if (!settled) {
+        finish(new Error(`Local server exited early (code ${code}). ${stderrBuf.slice(0, 300)}`));
+      }
+    });
+
+    // Safety timer in case stdout buffering delays the match
+    setTimeout(() => {
+      if (!settled && resolvedUrl) {
+        finish(null, { child, url: resolvedUrl });
+      } else if (!settled) {
+        finish(new Error(`Timed out starting embedded server. ${stderrBuf.slice(0, 300)}`));
+      }
+    }, 8000);
+  });
+}
+
+async function ensureLocalServer() {
+  if (activeLocalBaseUrl && (await checkHealth(activeLocalBaseUrl))) {
+    return activeLocalBaseUrl;
+  }
+
+  const defaultUrl = `http://127.0.0.1:${DEFAULT_LOCAL_PORT}`;
+  if (await checkHealth(defaultUrl)) {
+    activeLocalBaseUrl = defaultUrl;
+    return defaultUrl;
+  }
+
+  const embedded = resolveEmbeddedPaths();
+  if (!embedded) {
+    throw new Error(
+      'Embedded application files (server-bundle.mjs / dist) are missing from this installation.'
+    );
+  }
+
+  let started;
+  try {
+    started = await spawnEmbeddedServer(embedded.bundle, embedded.dist, DEFAULT_LOCAL_PORT);
+  } catch {
+    // Fallback to any free local port if 45821 is occupied by another program
+    started = await spawnEmbeddedServer(embedded.bundle, embedded.dist, 0);
+  }
+
+  localServerProcess = started.child;
+  const ready = await waitForHealth(started.url);
+  if (!ready) {
+    throw new Error(`Embedded server did not become ready at ${started.url}`);
+  }
+  activeLocalBaseUrl = started.url;
+  return started.url;
+}
+
+async function resolveActiveBaseUrl() {
+  const customRemote = loadCustomRemoteUrl();
+  if (customRemote) {
+    activeServerOrigin = new URL(customRemote).origin;
+    return customRemote;
+  }
+  const localUrl = await ensureLocalServer();
+  activeServerOrigin = new URL(localUrl).origin;
+  return localUrl;
+}
+
+function buildTargetUrl(baseUrl, mode) {
+  return mode === 'admin' ? `${baseUrl}/admin` : `${baseUrl}/`;
+}
+
+function stopLocalServer() {
+  if (localServerProcess && !localServerProcess.killed) {
+    try {
+      localServerProcess.kill();
+    } catch {
+      // ignore
+    }
+    localServerProcess = null;
+  }
 }
 
 function getIconPath() {
@@ -63,17 +284,12 @@ function getIconPath() {
   return undefined;
 }
 
-let mainWindow = null;
-let adminWindow = null;
-
 function attachWindowHandlers(win, mode) {
-  const expectedOrigin = new URL(loadServerUrl()).origin;
-
   win.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const parsed = new URL(url);
       if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
-        if (parsed.origin !== expectedOrigin) {
+        if (activeServerOrigin && parsed.origin !== activeServerOrigin) {
           void shell.openExternal(url);
           return { action: 'deny' };
         }
@@ -88,7 +304,11 @@ function attachWindowHandlers(win, mode) {
     if (url.startsWith('file://')) return;
     try {
       const parsed = new URL(url);
-      if (parsed.origin !== expectedOrigin && (parsed.protocol === 'https:' || parsed.protocol === 'http:')) {
+      if (
+        activeServerOrigin &&
+        parsed.origin !== activeServerOrigin &&
+        (parsed.protocol === 'https:' || parsed.protocol === 'http:')
+      ) {
         event.preventDefault();
         void shell.openExternal(url);
       }
@@ -97,21 +317,21 @@ function attachWindowHandlers(win, mode) {
     }
   });
 
-  win.webContents.on('did-fail-load', (_event, errorCode, _errorDesc, validatedURL, isMainFrame) => {
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDesc, validatedURL, isMainFrame) => {
     if (!isMainFrame) return;
-    // Ignore aborted loads triggered by navigation/reload
     if (errorCode === -3) return;
     const offlineFile = path.join(__dirname, 'offline.html');
     void win.loadFile(offlineFile, {
       query: {
         mode,
-        target: validatedURL || buildTargetUrl(mode),
+        target: validatedURL || activeLocalBaseUrl || '',
+        error: errorDesc || '',
       },
     });
   });
 }
 
-function createAppWindow(mode = 'company') {
+async function createAppWindow(mode = 'company') {
   const isAdmin = mode === 'admin';
   const win = new BrowserWindow({
     width: isAdmin ? 1360 : 1280,
@@ -132,7 +352,19 @@ function createAppWindow(mode = 'company') {
   });
 
   attachWindowHandlers(win, mode);
-  void win.loadURL(buildTargetUrl(mode));
+
+  try {
+    const baseUrl = await resolveActiveBaseUrl();
+    void win.loadURL(buildTargetUrl(baseUrl, mode));
+  } catch (err) {
+    const offlineFile = path.join(__dirname, 'offline.html');
+    void win.loadFile(offlineFile, {
+      query: {
+        mode,
+        error: err instanceof Error ? err.message : 'Failed to start local Atelier server.',
+      },
+    });
+  }
 
   win.on('closed', () => {
     if (isAdmin) {
@@ -145,13 +377,13 @@ function createAppWindow(mode = 'company') {
   return win;
 }
 
-function openOrFocusAdminWindow() {
+async function openOrFocusAdminWindow() {
   if (adminWindow && !adminWindow.isDestroyed()) {
     if (adminWindow.isMinimized()) adminWindow.restore();
     adminWindow.focus();
     return;
   }
-  adminWindow = createAppWindow('admin');
+  adminWindow = await createAppWindow('admin');
 }
 
 function buildMenu() {
@@ -170,20 +402,28 @@ function buildMenu() {
         {
           label: 'Open Standalone Admin Console',
           accelerator: 'CmdOrCtrl+Shift+A',
-          click: () => openOrFocusAdminWindow(),
+          click: () => {
+            void openOrFocusAdminWindow();
+          },
         },
         { type: 'separator' },
         {
-          label: 'Configure Server URL',
-          click: async () => {
+          label: 'Open Local Data Folder',
+          click: () => {
+            const dataDir = getSharedDataDir();
+            fs.mkdirSync(dataDir, { recursive: true });
+            void shell.openPath(dataDir);
+          },
+        },
+        {
+          label: 'Remote Server Settings (Optional)',
+          click: () => {
             const win = BrowserWindow.getFocusedWindow();
-            const current = loadServerUrl();
             const offlineFile = path.join(__dirname, 'offline.html');
             if (win) {
               void win.loadFile(offlineFile, {
                 query: {
                   mode: win === adminWindow || IS_ADMIN_APP ? 'admin' : 'company',
-                  target: current,
                   configure: '1',
                 },
               });
@@ -231,11 +471,16 @@ function buildMenu() {
         {
           label: 'About Atelier Business Manager',
           click: () => {
+            const remote = loadCustomRemoteUrl();
             dialog.showMessageBox({
               type: 'info',
               title: 'Atelier Business Manager',
               message: IS_ADMIN_APP ? 'Atelier Admin Console' : 'Atelier Business Manager',
-              detail: `Version: ${app.getVersion()}\nServer: ${loadServerUrl()}`,
+              detail:
+                `Version: ${app.getVersion()}\n` +
+                `Mode: ${remote ? 'Custom Remote Server' : 'Standalone On-Device'}\n` +
+                `Endpoint: ${remote || activeLocalBaseUrl || 'Starting...'}\n` +
+                `Data Folder: ${getSharedDataDir()}`,
             });
           },
         },
@@ -245,23 +490,19 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-ipcMain.handle('atelier:get-server-url', () => loadServerUrl());
-ipcMain.handle('atelier:set-server-url', (_event, rawUrl) => {
-  const saved = saveServerUrl(rawUrl);
-  if (!saved) {
-    return { ok: false, error: 'Please enter a valid https:// URL (or http://localhost for local testing).' };
-  }
-  return { ok: true, serverUrl: saved };
-});
-ipcMain.handle('atelier:open-admin', () => {
-  openOrFocusAdminWindow();
+ipcMain.handle('atelier:get-server-url', () => loadCustomRemoteUrl() || '');
+ipcMain.handle('atelier:set-server-url', (_event, rawUrl) => saveCustomRemoteUrl(rawUrl));
+ipcMain.handle('atelier:reset-local', () => saveCustomRemoteUrl(''));
+ipcMain.handle('atelier:open-admin', async () => {
+  await openOrFocusAdminWindow();
   return { ok: true };
 });
-ipcMain.handle('atelier:navigate-target', (event, mode) => {
+ipcMain.handle('atelier:navigate-target', async (event, mode) => {
   const win = BrowserWindow.fromWebContents(event.sender);
   if (!win) return { ok: false };
   const resolvedMode = mode === 'admin' ? 'admin' : 'company';
-  void win.loadURL(buildTargetUrl(resolvedMode));
+  const baseUrl = await resolveActiveBaseUrl();
+  void win.loadURL(buildTargetUrl(baseUrl, resolvedMode));
   return { ok: true };
 });
 
@@ -277,20 +518,24 @@ if (!gotLock) {
     }
   });
 
-  app.whenReady().then(() => {
+  app.whenReady().then(async () => {
     buildMenu();
     if (IS_ADMIN_APP) {
-      adminWindow = createAppWindow('admin');
+      adminWindow = await createAppWindow('admin');
     } else {
-      mainWindow = createAppWindow('company');
+      mainWindow = await createAppWindow('company');
     }
 
-    app.on('activate', () => {
+    app.on('activate', async () => {
       if (BrowserWindow.getAllWindows().length === 0) {
-        if (IS_ADMIN_APP) adminWindow = createAppWindow('admin');
-        else mainWindow = createAppWindow('company');
+        if (IS_ADMIN_APP) adminWindow = await createAppWindow('admin');
+        else mainWindow = await createAppWindow('company');
       }
     });
+  });
+
+  app.on('before-quit', () => {
+    stopLocalServer();
   });
 
   app.on('window-all-closed', () => {
