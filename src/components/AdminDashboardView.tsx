@@ -17,10 +17,14 @@ import {
 } from 'recharts';
 import {
   AlertCircle,
+  Ban,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
   CreditCard,
   Database,
+  Edit2,
   Lock,
   LogOut,
   Plus,
@@ -36,6 +40,8 @@ import { useBusiness } from '../context/BusinessContext';
 import type {
   BillingPaymentMethod,
   CompanyAccount,
+  PaymentStatus,
+  SubscriptionPayment,
   SubscriptionStatus,
 } from '../types/platform';
 
@@ -57,6 +63,7 @@ function daysLeftFor(company: CompanyAccount): number {
 
 function effectiveCompanyStatus(company: CompanyAccount): SubscriptionStatus {
   if (company.status === 'suspended') return 'suspended';
+  if (company.status === 'cancelled') return 'cancelled';
   const endMs = new Date(company.currentPeriodEndsAt || company.trialEndsAt).getTime();
   if (!Number.isFinite(endMs) || endMs <= Date.now()) return 'expired';
   return company.status === 'active' ? 'active' : 'trial';
@@ -66,6 +73,7 @@ const STATUS_STYLES: Record<SubscriptionStatus, { label: string; textClass: stri
   active: { label: 'Active Paid', textClass: 'text-[#16A34A]', dotClass: 'bg-[#16A34A]' },
   trial: { label: '30-Day Trial', textClass: 'text-[#D4AF37]', dotClass: 'bg-[#D4AF37]' },
   expired: { label: 'Expired · Due', textClass: 'text-[#DC2626]', dotClass: 'bg-[#DC2626]' },
+  cancelled: { label: 'Cancelled', textClass: 'text-[#F97316]', dotClass: 'bg-[#F97316]' },
   suspended: { label: 'Suspended', textClass: 'text-[#71717A]', dotClass: 'bg-[#71717A]' },
 };
 
@@ -80,16 +88,21 @@ const ChartTooltip: React.FC<{
     <div className="rounded-xl border border-[#D4AF37]/60 bg-[#090909] px-3.5 py-2.5 text-xs text-[#FFFFFF] shadow-xl">
       <p className="mb-1.5 font-semibold text-[#D4AF37]">{label}</p>
       <div className="space-y-1">
-        {payload.map((entry, idx) => (
-          <div key={idx} className="flex items-center justify-between gap-4">
-            <span className="text-[#FFFFFF]/80">{entry.name}</span>
-            <span className="font-mono font-semibold tabular-nums text-[#FFFFFF]">
-              {isCurrency
-                ? formatRwf(Number(entry.value || 0))
-                : Number(entry.value || 0).toLocaleString('en-US')}
-            </span>
-          </div>
-        ))}
+        {payload.map((entry, idx) => {
+          const entryName = String(entry.name || '');
+          const formatAsCurrency =
+            isCurrency || entryName.includes('RWF') || entryName.includes('Revenue');
+          return (
+            <div key={idx} className="flex items-center justify-between gap-4">
+              <span className="text-[#FFFFFF]/80">{entry.name}</span>
+              <span className="font-mono font-semibold tabular-nums text-[#FFFFFF]">
+                {formatAsCurrency
+                  ? formatRwf(Number(entry.value || 0))
+                  : Number(entry.value || 0).toLocaleString('en-US')}
+              </span>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -113,11 +126,14 @@ export const AdminDashboardView: React.FC = () => {
     adminDeleteCompany,
     adminRecordPayment,
     adminReviewPayment,
+    adminUpdatePayment,
+    adminDeletePayment,
     adminUpdateConfig,
     adminDbStatus,
     adminDbLoading,
     refreshAdminDbStatus,
     adminSyncDatabaseNow,
+    adminFetchMigrationSql,
   } = useBusiness();
 
   const isDark = themeMode === 'dark';
@@ -139,14 +155,19 @@ export const AdminDashboardView: React.FC = () => {
 
   // Dashboard UI state
   const [revenueMode, setRevenueMode] = useState<'monthly' | 'cumulative'>('monthly');
-  const [activeTab, setActiveTab] = useState<'overview' | 'companies' | 'payments' | 'billing'>('overview');
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'companies' | 'expired' | 'cancelled' | 'payments' | 'billing'
+  >('overview');
   const [companySearch, setCompanySearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | SubscriptionStatus>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | 'pending' | 'verified' | 'rejected'>('all');
+  const [paymentSearch, setPaymentSearch] = useState('');
 
   // Modals
   const [addCompanyOpen, setAddCompanyOpen] = useState(false);
   const [recordPaymentOpen, setRecordPaymentOpen] = useState(false);
+  const [editingPayment, setEditingPayment] = useState<SubscriptionPayment | null>(null);
+  const [confirmDeletePaymentId, setConfirmDeletePaymentId] = useState<string | null>(null);
 
   // Add Company form
   const [newCompName, setNewCompName] = useState('');
@@ -160,21 +181,38 @@ export const AdminDashboardView: React.FC = () => {
 
   // Record Payment form
   const [payCompanyId, setPayCompanyId] = useState('rafotech');
-  const [payMonths, setPayMonths] = useState('1');
-  const [payAmount, setPayAmount] = useState('10000');
+  const [payMonths, setPayMonths] = useState('6');
+  const [payAmount, setPayAmount] = useState('100000');
   const [payMethod, setPayMethod] = useState<BillingPaymentMethod>('MTN MoMo');
   const [payPhone, setPayPhone] = useState('');
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const [payError, setPayError] = useState<string | null>(null);
 
+  // Edit Payment form
+  const [editPayMonths, setEditPayMonths] = useState('6');
+  const [editPayAmount, setEditPayAmount] = useState('100000');
+  const [editPayMethod, setEditPayMethod] = useState<BillingPaymentMethod>('MTN MoMo');
+  const [editPayPhone, setEditPayPhone] = useState('');
+  const [editPayRef, setEditPayRef] = useState('');
+  const [editPayStatus, setEditPayStatus] = useState<PaymentStatus>('verified');
+  const [editPayNotes, setEditPayNotes] = useState('');
+  const [editPayError, setEditPayError] = useState<string | null>(null);
+
   // Billing Config form
   const [cfgSystemName, setCfgSystemName] = useState('Atelier Business Manager');
   const [cfgMonthlyPrice, setCfgMonthlyPrice] = useState('10000');
+  const [cfgSixMonthPrice, setCfgSixMonthPrice] = useState('100000');
+  const [cfgYearlyPrice, setCfgYearlyPrice] = useState('250000');
   const [cfgTrialDays, setCfgTrialDays] = useState('30');
   const [cfgMomoNumber, setCfgMomoNumber] = useState('+250793415218');
   const [cfgMomoName, setCfgMomoName] = useState('Atelier Business Manager');
   const [cfgSaving, setCfgSaving] = useState(false);
+
+  // Supabase SQL migration helper
+  const [migrationSql, setMigrationSql] = useState<string | null>(null);
+  const [sqlLoading, setSqlLoading] = useState(false);
+  const [sqlCopied, setSqlCopied] = useState(false);
 
   useEffect(() => {
     void refreshAdminAuthStatus();
@@ -186,20 +224,33 @@ export const AdminDashboardView: React.FC = () => {
     }
   }, [adminUnlocked, adminOverview, refreshAdminOverview]);
 
+  const lastConfigUpdatedAtRef = React.useRef<string>('');
+  const lastAdminEmailRef = React.useRef<string>('');
+
   useEffect(() => {
     if (adminUnlocked) {
       void refreshAdminDbStatus(false);
     }
-  }, [adminUnlocked, adminOverview, refreshAdminDbStatus]);
+  }, [adminUnlocked, refreshAdminDbStatus]);
 
   useEffect(() => {
     if (!adminOverview) return;
-    setCfgSystemName(adminOverview.state.config.systemName);
-    setCfgMonthlyPrice(String(adminOverview.state.config.monthlyPriceRwf));
-    setCfgTrialDays(String(adminOverview.state.config.trialDays));
-    setCfgMomoNumber(adminOverview.state.config.momoPaymentNumber);
-    setCfgMomoName(adminOverview.state.config.momoAccountName);
-    if (typeof adminOverview.adminEmail === 'string') {
+    const nextCfgUpdatedAt = adminOverview.state.config.updatedAt || '';
+    if (nextCfgUpdatedAt !== lastConfigUpdatedAtRef.current) {
+      lastConfigUpdatedAtRef.current = nextCfgUpdatedAt;
+      setCfgSystemName(adminOverview.state.config.systemName);
+      setCfgMonthlyPrice(String(adminOverview.state.config.monthlyPriceRwf));
+      setCfgSixMonthPrice(String(adminOverview.state.config.sixMonthPriceRwf ?? 100_000));
+      setCfgYearlyPrice(String(adminOverview.state.config.yearlyPriceRwf ?? 250_000));
+      setCfgTrialDays(String(adminOverview.state.config.trialDays));
+      setCfgMomoNumber(adminOverview.state.config.momoPaymentNumber);
+      setCfgMomoName(adminOverview.state.config.momoAccountName);
+    }
+    if (
+      typeof adminOverview.adminEmail === 'string' &&
+      adminOverview.adminEmail !== lastAdminEmailRef.current
+    ) {
+      lastAdminEmailRef.current = adminOverview.adminEmail;
       setCfgAdminEmail(adminOverview.adminEmail);
     }
   }, [adminOverview]);
@@ -222,15 +273,73 @@ export const AdminDashboardView: React.FC = () => {
     });
   }, [companies, companySearch, statusFilter]);
 
+  const expiredCompaniesList = useMemo(
+    () => companies.filter((c) => effectiveCompanyStatus(c) === 'expired'),
+    [companies]
+  );
+
+  const cancelledCompaniesList = useMemo(
+    () => companies.filter((c) => effectiveCompanyStatus(c) === 'cancelled'),
+    [companies]
+  );
+
+  const planBreakdownData = useMemo(() => {
+    if (analytics?.planBreakdown && analytics.planBreakdown.length > 0) {
+      return analytics.planBreakdown;
+    }
+    const yearlyPrice = Number(adminOverview?.state.config.yearlyPriceRwf ?? 250_000);
+    const classify = (c: CompanyAccount) => {
+      const eff = effectiveCompanyStatus(c);
+      const pl = (c.planName || '').toLowerCase();
+      if (pl.includes('year') || Number(c.monthlyFeeRwf) === yearlyPrice) return '1 Year Plan';
+      if (eff === 'trial' && !pl.includes('6 month')) return 'Trial / Default';
+      return '6 Months Plan';
+    };
+    return [
+      { plan: '6 Months Plan', color: '#D4AF37' },
+      { plan: '1 Year Plan', color: '#16A34A' },
+      { plan: 'Trial / Default', color: '#38BDF8' },
+    ].map(({ plan, color }) => {
+      const group = companies.filter((c) => classify(c) === plan);
+      return {
+        plan,
+        companies: group.length,
+        activeCount: group.filter((c) => {
+          const eff = effectiveCompanyStatus(c);
+          return eff === 'active' || eff === 'trial';
+        }).length,
+        revenueRwf: payments
+          .filter((p) => {
+            if (p.status !== 'verified') return false;
+            if (plan === '1 Year Plan') return p.monthsCovered >= 12;
+            if (plan === '6 Months Plan') return p.monthsCovered >= 6 && p.monthsCovered < 12;
+            return p.monthsCovered < 6;
+          })
+          .reduce((sum, p) => sum + Number(p.amountRwf || 0), 0),
+        color,
+      };
+    });
+  }, [adminOverview?.state.config.yearlyPriceRwf, analytics?.planBreakdown, companies, payments]);
+
   const pendingPayments = useMemo(
     () => payments.filter((p) => p.status === 'pending'),
     [payments]
   );
 
   const filteredPayments = useMemo(() => {
-    if (paymentFilter === 'all') return payments;
-    return payments.filter((p) => p.status === paymentFilter);
-  }, [payments, paymentFilter]);
+    const q = paymentSearch.trim().toLowerCase();
+    return payments.filter((p) => {
+      if (paymentFilter !== 'all' && p.status !== paymentFilter) return false;
+      if (!q) return true;
+      return (
+        p.companyName.toLowerCase().includes(q) ||
+        p.referenceCode.toLowerCase().includes(q) ||
+        (p.payerPhone || '').toLowerCase().includes(q) ||
+        p.method.toLowerCase().includes(q) ||
+        (p.notes || '').toLowerCase().includes(q)
+      );
+    });
+  }, [payments, paymentFilter, paymentSearch]);
 
   // ---------- Admin Email & Password Setup / Sign-In Gate ----------
   if (!adminUnlocked) {
@@ -393,7 +502,8 @@ export const AdminDashboardView: React.FC = () => {
             type="button"
             onClick={() => {
               setPayCompanyId(companies[0]?.id || 'rafotech');
-              setPayAmount(String(adminOverview?.state.config.monthlyPriceRwf || 10_000));
+              setPayMonths('6');
+              setPayAmount(String(adminOverview?.state.config.sixMonthPriceRwf ?? 100_000));
               setPayError(null);
               setRecordPaymentOpen(true);
             }}
@@ -431,9 +541,12 @@ export const AdminDashboardView: React.FC = () => {
           <div className="flex items-start gap-2.5 text-xs text-[#DC2626]">
             <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
             <div>
-              <p className="font-semibold">Supabase sync needs attention</p>
+              <p className="font-semibold">
+                {adminDbStatus.configured ? 'Supabase sync needs attention' : 'Supabase not configured'}
+              </p>
               <p className="mt-0.5 text-[#090909]/80 dark:text-[#FFFFFF]/80">
-                {adminDbStatus.lastWriteError ||
+                {adminDbStatus.summary ||
+                  adminDbStatus.lastWriteError ||
                   adminDbStatus.writeProbeError ||
                   'One or more Supabase tables or columns are missing. Open Billing Settings to verify schema and sync.'}
               </p>
@@ -444,7 +557,7 @@ export const AdminDashboardView: React.FC = () => {
             onClick={() => setActiveTab('billing')}
             className="rounded-lg bg-[#DC2626] px-3 py-1.5 text-xs font-semibold text-[#FFFFFF] shrink-0"
           >
-            Inspect Database
+            {adminDbStatus.configured ? 'Fix Schema' : 'Inspect Database'}
           </button>
         </div>
       )}
@@ -455,6 +568,8 @@ export const AdminDashboardView: React.FC = () => {
           [
             { id: 'overview', label: 'Analytics' },
             { id: 'companies', label: `Companies (${companies.length})` },
+            { id: 'expired', label: `Expired (${expiredCompaniesList.length})` },
+            { id: 'cancelled', label: `Cancelled (${cancelledCompaniesList.length})` },
             { id: 'payments', label: `Payments (${payments.length})` },
             { id: 'billing', label: 'Billing Settings' },
           ] as const
@@ -465,7 +580,15 @@ export const AdminDashboardView: React.FC = () => {
             onClick={() => setActiveTab(tab.id)}
             className={`rounded-lg px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
               activeTab === tab.id
-                ? 'bg-[#090909] text-[#D4AF37] dark:bg-[#D4AF37] dark:text-[#090909]'
+                ? tab.id === 'expired'
+                  ? 'bg-[#DC2626] text-[#FFFFFF]'
+                  : tab.id === 'cancelled'
+                  ? 'bg-[#F97316] text-[#FFFFFF]'
+                  : 'bg-[#090909] text-[#D4AF37] dark:bg-[#D4AF37] dark:text-[#090909]'
+                : tab.id === 'expired' && expiredCompaniesList.length > 0
+                ? 'text-[#DC2626] hover:bg-[#DC2626]/10'
+                : tab.id === 'cancelled' && cancelledCompaniesList.length > 0
+                ? 'text-[#F97316] hover:bg-[#F97316]/10'
                 : 'text-[#090909]/70 dark:text-[#FFFFFF]/70 hover:text-[#090909] dark:hover:text-[#FFFFFF]'
             }`}
           >
@@ -474,9 +597,9 @@ export const AdminDashboardView: React.FC = () => {
         ))}
       </div>
 
-      {/* 4-Column KPI Strip */}
+      {/* 5-Column Real-Time KPI Strip */}
       {analytics && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
           <div className="rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#FFFFFF] dark:bg-[#121212] p-5">
             <div className="flex items-center justify-between text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
               <span>Collected Revenue</span>
@@ -499,7 +622,7 @@ export const AdminDashboardView: React.FC = () => {
               {formatRwf(analytics.monthlyRecurringRwf)}
             </p>
             <p className="mt-1 text-xs text-[#090909]/55 dark:text-[#FFFFFF]/55 tabular-nums">
-              {analytics.activePaidCompanies} paid · {analytics.trialCompanies} on trial
+              {analytics.activePaidCompanies} paid · {analytics.trialCompanies} trial
             </p>
           </div>
 
@@ -512,22 +635,43 @@ export const AdminDashboardView: React.FC = () => {
               {analytics.totalCompanies}
             </p>
             <p className="mt-1 text-xs text-[#090909]/55 dark:text-[#FFFFFF]/55 tabular-nums">
-              {analytics.expiredCompanies} expired · {analytics.suspendedCompanies} suspended
+              {analytics.pendingApprovalCount} pending MoMo review
             </p>
           </div>
 
-          <div className="rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#FFFFFF] dark:bg-[#121212] p-5">
-            <div className="flex items-center justify-between text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
-              <span>Pending MoMo Reviews</span>
-              <Clock className="h-4 w-4 text-[#D97706]" />
+          <button
+            type="button"
+            onClick={() => setActiveTab('expired')}
+            className="text-left rounded-xl border border-[#DC2626]/30 bg-[#FFFFFF] dark:bg-[#121212] p-5 hover:border-[#DC2626] transition-colors"
+          >
+            <div className="flex items-center justify-between text-xs text-[#DC2626]">
+              <span className="font-semibold">Expired · Due</span>
+              <AlertCircle className="h-4 w-4" />
             </div>
-            <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
-              {formatRwf(analytics.pendingApprovalRwf)}
+            <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[#DC2626]">
+              {expiredCompaniesList.length}
             </p>
-            <p className="mt-1 text-xs text-[#090909]/55 dark:text-[#FFFFFF]/55 tabular-nums">
-              {analytics.pendingApprovalCount} awaiting verification
+            <p className="mt-1 text-xs text-[#090909]/55 dark:text-[#FFFFFF]/55">
+              Term ended without renewal
             </p>
-          </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('cancelled')}
+            className="text-left rounded-xl border border-[#F97316]/35 bg-[#FFFFFF] dark:bg-[#121212] p-5 hover:border-[#F97316] transition-colors"
+          >
+            <div className="flex items-center justify-between text-xs text-[#F97316]">
+              <span className="font-semibold">Cancelled</span>
+              <Ban className="h-4 w-4" />
+            </div>
+            <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[#F97316]">
+              {cancelledCompaniesList.length}
+            </p>
+            <p className="mt-1 text-xs text-[#090909]/55 dark:text-[#FFFFFF]/55">
+              Cancelled by user or admin
+            </p>
+          </button>
         </div>
       )}
 
@@ -730,7 +874,7 @@ export const AdminDashboardView: React.FC = () => {
                   Subscription Status Mix
                 </h2>
                 <p className="text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
-                  Live distribution across active paid, 30-day trial, expired, and suspended accounts
+                  Live distribution across active paid, trial, expired, cancelled, and suspended accounts
                 </p>
               </div>
               <div className="flex flex-col sm:flex-row items-center gap-6">
@@ -818,6 +962,110 @@ export const AdminDashboardView: React.FC = () => {
               </div>
             </div>
           </div>
+
+          {/* 2 New Real-Time Charts: Expired vs Cancelled Trend & Plan Distribution */}
+          <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+            <div className="rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#FFFFFF] dark:bg-[#121212] p-5">
+              <div className="mb-4">
+                <h2 className="text-base font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                  Active, Expired vs Cancelled Trend
+                </h2>
+                <p className="text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                  Live 6-month comparison separating expired renewals from user cancellations
+                </p>
+              </div>
+              <div className="h-[250px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={analytics.userGrowthSeries}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                    <XAxis dataKey="label" tick={{ fill: tickColor, fontSize: 11 }} />
+                    <YAxis allowDecimals={false} tick={{ fill: tickColor, fontSize: 11 }} width={36} />
+                    <Tooltip content={<ChartTooltip />} />
+                    <Bar
+                      dataKey="activePaid"
+                      name="Active Paid"
+                      fill="#16A34A"
+                      radius={[4, 4, 0, 0]}
+                      isAnimationActive
+                    />
+                    <Bar
+                      dataKey="onTrial"
+                      name="30-Day Trial"
+                      fill="#D4AF37"
+                      radius={[4, 4, 0, 0]}
+                      isAnimationActive
+                    />
+                    <Bar
+                      dataKey="expiredCount"
+                      name="Expired"
+                      fill="#DC2626"
+                      radius={[4, 4, 0, 0]}
+                      isAnimationActive
+                    />
+                    <Bar
+                      dataKey="cancelledCount"
+                      name="Cancelled"
+                      fill="#F97316"
+                      radius={[4, 4, 0, 0]}
+                      isAnimationActive
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#FFFFFF] dark:bg-[#121212] p-5">
+              <div className="mb-4">
+                <h2 className="text-base font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                  Plan Distribution &amp; Live Revenue
+                </h2>
+                <p className="text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                  Real-time company adoption and verified revenue by subscription plan
+                </p>
+              </div>
+              <div className="h-[250px] w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <ComposedChart data={planBreakdownData}>
+                    <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} />
+                    <XAxis dataKey="plan" tick={{ fill: tickColor, fontSize: 11 }} />
+                    <YAxis
+                      yAxisId="left"
+                      allowDecimals={false}
+                      tick={{ fill: tickColor, fontSize: 11 }}
+                      width={36}
+                    />
+                    <YAxis
+                      yAxisId="right"
+                      orientation="right"
+                      tickFormatter={(v) => formatCompactRwf(Number(v))}
+                      tick={{ fill: tickColor, fontSize: 11 }}
+                      width={48}
+                    />
+                    <Tooltip content={<ChartTooltip />} />
+                    <Bar
+                      yAxisId="left"
+                      dataKey="companies"
+                      name="Companies"
+                      fill="#D4AF37"
+                      radius={[6, 6, 0, 0]}
+                      barSize={30}
+                      isAnimationActive
+                    />
+                    <Line
+                      yAxisId="right"
+                      type="monotone"
+                      dataKey="revenueRwf"
+                      name="Verified Revenue (RWF)"
+                      stroke="#16A34A"
+                      strokeWidth={2.5}
+                      dot={{ r: 4, fill: '#16A34A' }}
+                      isAnimationActive
+                    />
+                  </ComposedChart>
+                </ResponsiveContainer>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -837,14 +1085,18 @@ export const AdminDashboardView: React.FC = () => {
             </div>
 
             <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[#090909]/10 dark:border-[#FFFFFF]/10 p-0.5">
-              {(['all', 'trial', 'active', 'expired', 'suspended'] as const).map((s) => (
+              {(['all', 'trial', 'active', 'expired', 'cancelled', 'suspended'] as const).map((s) => (
                 <button
                   key={s}
                   type="button"
                   onClick={() => setStatusFilter(s)}
                   className={`rounded-md px-2.5 py-1.5 text-[11px] font-semibold capitalize ${
                     statusFilter === s
-                      ? 'bg-[#D4AF37] text-[#090909]'
+                      ? s === 'expired'
+                        ? 'bg-[#DC2626] text-[#FFFFFF]'
+                        : s === 'cancelled'
+                        ? 'bg-[#F97316] text-[#FFFFFF]'
+                        : 'bg-[#D4AF37] text-[#090909]'
                       : 'text-[#090909]/65 dark:text-[#FFFFFF]/65 hover:text-[#090909] dark:hover:text-[#FFFFFF]'
                   }`}
                 >
@@ -878,6 +1130,45 @@ export const AdminDashboardView: React.FC = () => {
                     const eff = effectiveCompanyStatus(c);
                     const style = STATUS_STYLES[eff];
                     const dLeft = daysLeftFor(c);
+                    const sixMoFee = Number(adminOverview?.state.config.sixMonthPriceRwf ?? 100_000);
+                    const yearlyFee = Number(adminOverview?.state.config.yearlyPriceRwf ?? 250_000);
+                    const latestPlanPayment = (adminOverview?.state.payments || [])
+                      .filter((p) => p.companyId === c.id && p.status !== 'rejected')
+                      .sort(
+                        (a, b) =>
+                          new Date(b.verifiedAt || b.submittedAt).getTime() -
+                          new Date(a.verifiedAt || a.submittedAt).getTime()
+                      )[0];
+                    const planLower = (c.planName || '').toLowerCase();
+                    let planFeeLabel = `${formatRwf(sixMoFee)} / 6 mo`;
+                    let planSubLabel = '6 Months Plan';
+                    if (planLower.includes('year') || Number(c.monthlyFeeRwf) === yearlyFee) {
+                      planFeeLabel = `${formatRwf(yearlyFee)} / yr`;
+                      planSubLabel = '1 Year Plan';
+                    } else if (latestPlanPayment) {
+                      const m = latestPlanPayment.monthsCovered;
+                      const amt = Number(latestPlanPayment.amountRwf || (m === 12 ? yearlyFee : sixMoFee));
+                      planFeeLabel =
+                        m === 12
+                          ? `${formatRwf(amt)} / yr`
+                          : m === 6
+                          ? `${formatRwf(amt)} / 6 mo`
+                          : `${formatRwf(amt)} / ${m} mo`;
+                      planSubLabel =
+                        m === 12 ? '1 Year Plan' : m === 6 ? '6 Months Plan' : `${m} Months Plan`;
+                      if (latestPlanPayment.status === 'pending') {
+                        planSubLabel += ' · Pending';
+                      }
+                    } else if (planLower.includes('6 month') || Number(c.monthlyFeeRwf) === sixMoFee) {
+                      planFeeLabel = `${formatRwf(sixMoFee)} / 6 mo`;
+                      planSubLabel = '6 Months Plan';
+                    } else if (eff === 'trial') {
+                      planFeeLabel = `${formatRwf(sixMoFee)} / 6 mo`;
+                      planSubLabel = 'Trial · Default 6m';
+                    } else if (dLeft >= 300) {
+                      planFeeLabel = `${formatRwf(yearlyFee)} / yr`;
+                      planSubLabel = '1 Year Plan';
+                    }
                     return (
                       <tr key={c.id} className="hover:bg-[#090909]/[0.02] dark:hover:bg-[#FFFFFF]/[0.02]">
                         <td className="py-3 pr-4">
@@ -890,11 +1181,16 @@ export const AdminDashboardView: React.FC = () => {
                             )}
                           </p>
                           <p className="text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
-                            {c.ownerEmail || c.phone || 'Registered company'}
+                            {eff === 'cancelled' && c.notes
+                              ? c.notes
+                              : c.ownerEmail || c.phone || 'Registered company'}
                           </p>
                         </td>
                         <td className="py-3 pr-4 font-mono tabular-nums text-[#090909] dark:text-[#FFFFFF]">
-                          {formatRwf(c.monthlyFeeRwf)} / mo
+                          <p className="font-semibold">{planFeeLabel}</p>
+                          <p className="font-sans text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                            {planSubLabel}
+                          </p>
                         </td>
                         <td className="py-3 pr-4">
                           <span className={`inline-flex items-center gap-1.5 font-semibold ${style.textClass}`}>
@@ -902,11 +1198,13 @@ export const AdminDashboardView: React.FC = () => {
                             {style.label}
                           </span>
                         </td>
-                        <td className="py-3 pr-4 font-mono tabular-nums text-[#090909]/75 dark:text-[#FFFFFF]/75">
-                          {new Date(c.currentPeriodEndsAt || c.trialEndsAt).toLocaleDateString()}
+                        <td className={`py-3 pr-4 font-mono tabular-nums ${eff === 'cancelled' ? 'text-[#F97316]' : 'text-[#090909]/75 dark:text-[#FFFFFF]/75'}`}>
+                          {eff === 'cancelled'
+                            ? `${new Date(c.updatedAt).toLocaleDateString()} (Cancelled)`
+                            : new Date(c.currentPeriodEndsAt || c.trialEndsAt).toLocaleDateString()}
                         </td>
-                        <td className="py-3 pr-4 text-right font-mono font-semibold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
-                          {dLeft}d
+                        <td className={`py-3 pr-4 text-right font-mono font-semibold tabular-nums ${eff === 'cancelled' ? 'text-[#F97316]' : 'text-[#090909] dark:text-[#FFFFFF]'}`}>
+                          {eff === 'cancelled' ? 'Cancelled' : `${dLeft}d`}
                         </td>
                         <td className="py-3 pl-4 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
@@ -934,6 +1232,15 @@ export const AdminDashboardView: React.FC = () => {
                                 Extend Trial
                               </button>
                             )}
+                            {eff !== 'cancelled' && (
+                              <button
+                                type="button"
+                                onClick={() => void adminUpdateCompany(c.id, { action: 'cancel' })}
+                                className="rounded-lg bg-[#F97316]/12 px-2.5 py-1 text-[11px] font-semibold text-[#F97316] hover:bg-[#F97316] hover:text-[#FFFFFF] whitespace-nowrap"
+                              >
+                                Cancel
+                              </button>
+                            )}
                             {c.id !== adminOverview?.state.activeCompanyId && (
                               <button
                                 type="button"
@@ -956,28 +1263,212 @@ export const AdminDashboardView: React.FC = () => {
         </div>
       )}
 
+      {/* DEDICATED TAB: EXPIRED SUBSCRIPTIONS */}
+      {activeTab === 'expired' && (
+        <div className="rounded-xl border border-[#DC2626]/35 bg-[#FFFFFF] dark:bg-[#121212] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#DC2626]/20 pb-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-semibold text-[#DC2626]">
+                <AlertCircle className="h-4 w-4" />
+                Expired Subscriptions ({expiredCompaniesList.length})
+              </h2>
+              <p className="text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                Companies whose trial or paid subscription period ended without renewal.
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#090909]/10 dark:border-[#FFFFFF]/12 text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                  <th className="py-2.5 pr-4 font-semibold">Company</th>
+                  <th className="py-2.5 pr-4 font-semibold">Plan</th>
+                  <th className="py-2.5 pr-4 font-semibold">Expired On</th>
+                  <th className="py-2.5 pr-4 font-semibold">Contact</th>
+                  <th className="py-2.5 pl-4 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#090909]/8 dark:divide-[#FFFFFF]/8">
+                {expiredCompaniesList.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                      No expired subscriptions right now.
+                    </td>
+                  </tr>
+                ) : (
+                  expiredCompaniesList.map((c) => (
+                    <tr key={c.id} className="hover:bg-[#DC2626]/[0.03]">
+                      <td className="py-3 pr-4 font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                        {c.name}
+                      </td>
+                      <td className="py-3 pr-4 font-mono text-[#090909]/75 dark:text-[#FFFFFF]/75">
+                        {c.planName}
+                      </td>
+                      <td className="py-3 pr-4 font-mono tabular-nums text-[#DC2626]">
+                        {new Date(c.currentPeriodEndsAt || c.trialEndsAt).toLocaleDateString()}
+                      </td>
+                      <td className="py-3 pr-4 text-[#090909]/65 dark:text-[#FFFFFF]/65">
+                        {c.ownerEmail || c.phone || '—'}
+                      </td>
+                      <td className="py-3 pl-4 text-right">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void adminUpdateCompany(c.id, { action: 'activate_30d' })}
+                            className="rounded-lg bg-[#16A34A]/15 px-2.5 py-1 text-[11px] font-semibold text-[#16A34A] hover:bg-[#16A34A] hover:text-[#FFFFFF]"
+                          >
+                            +30d Paid
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void adminUpdateCompany(c.id, { action: 'extend_30d' })}
+                            className="rounded-lg border border-[#D4AF37]/50 px-2.5 py-1 text-[11px] font-semibold text-[#D4AF37] hover:bg-[#D4AF37] hover:text-[#090909]"
+                          >
+                            Extend Trial
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void adminUpdateCompany(c.id, { action: 'cancel' })}
+                            className="rounded-lg bg-[#F97316]/12 px-2.5 py-1 text-[11px] font-semibold text-[#F97316] hover:bg-[#F97316] hover:text-[#FFFFFF]"
+                          >
+                            Move to Cancelled
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* DEDICATED TAB: CANCELLED SUBSCRIPTIONS */}
+      {activeTab === 'cancelled' && (
+        <div className="rounded-xl border border-[#F97316]/35 bg-[#FFFFFF] dark:bg-[#121212] p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#F97316]/20 pb-3">
+            <div>
+              <h2 className="flex items-center gap-2 text-base font-semibold text-[#F97316]">
+                <Ban className="h-4 w-4" />
+                Cancelled Subscriptions ({cancelledCompaniesList.length})
+              </h2>
+              <p className="text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                Subscriptions explicitly cancelled by the company or admin — tracked separately from expired accounts in real time.
+              </p>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-[#090909]/10 dark:border-[#FFFFFF]/12 text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                  <th className="py-2.5 pr-4 font-semibold">Company</th>
+                  <th className="py-2.5 pr-4 font-semibold">Last Plan</th>
+                  <th className="py-2.5 pr-4 font-semibold">Cancelled On</th>
+                  <th className="py-2.5 pr-4 font-semibold">Reason / Note</th>
+                  <th className="py-2.5 pl-4 font-semibold text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#090909]/8 dark:divide-[#FFFFFF]/8">
+                {cancelledCompaniesList.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="py-10 text-center text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                      No cancelled subscriptions right now.
+                    </td>
+                  </tr>
+                ) : (
+                  cancelledCompaniesList.map((c) => (
+                    <tr key={c.id} className="hover:bg-[#F97316]/[0.03]">
+                      <td className="py-3 pr-4">
+                        <p className="font-semibold text-[#090909] dark:text-[#FFFFFF]">{c.name}</p>
+                        <p className="text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                          {c.ownerEmail || c.phone || 'Registered company'}
+                        </p>
+                      </td>
+                      <td className="py-3 pr-4 font-mono text-[#090909]/75 dark:text-[#FFFFFF]/75">
+                        {c.planName}
+                      </td>
+                      <td className="py-3 pr-4 font-mono tabular-nums text-[#F97316]">
+                        {new Date(c.updatedAt).toLocaleDateString()}
+                      </td>
+                      <td className="py-3 pr-4 text-[#090909]/70 dark:text-[#FFFFFF]/70 max-w-xs truncate">
+                        {c.notes || 'Cancelled by company'}
+                      </td>
+                      <td className="py-3 pl-4 text-right">
+                        <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void adminUpdateCompany(c.id, { action: 'activate_30d' })}
+                            className="rounded-lg bg-[#16A34A]/15 px-2.5 py-1 text-[11px] font-semibold text-[#16A34A] hover:bg-[#16A34A] hover:text-[#FFFFFF]"
+                          >
+                            Reactivate (+30d)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void adminUpdateCompany(c.id, { action: 'restore' })}
+                            className="rounded-lg border border-[#D4AF37]/50 px-2.5 py-1 text-[11px] font-semibold text-[#D4AF37] hover:bg-[#D4AF37] hover:text-[#090909]"
+                          >
+                            Restore
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void adminUpdateCompany(c.id, { action: 'expire' })}
+                            className="rounded-lg bg-[#DC2626]/12 px-2.5 py-1 text-[11px] font-semibold text-[#DC2626] hover:bg-[#DC2626] hover:text-[#FFFFFF]"
+                          >
+                            Mark Expired
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* TAB: PAYMENTS LEDGER */}
       {activeTab === 'payments' && (
         <div className="rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#FFFFFF] dark:bg-[#121212] p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <h2 className="text-base font-semibold text-[#090909] dark:text-[#FFFFFF]">
-              Subscription Payment Ledger
-            </h2>
-            <div className="flex items-center gap-1 rounded-lg border border-[#090909]/10 dark:border-[#FFFFFF]/10 p-0.5">
-              {(['all', 'pending', 'verified', 'rejected'] as const).map((st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setPaymentFilter(st)}
-                  className={`rounded-md px-2.5 py-1.5 text-[11px] font-semibold capitalize ${
-                    paymentFilter === st
-                      ? 'bg-[#D4AF37] text-[#090909]'
-                      : 'text-[#090909]/65 dark:text-[#FFFFFF]/65'
-                  }`}
-                >
-                  {st}
-                </button>
-              ))}
+            <div>
+              <h2 className="text-base font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                Subscription Payment Ledger
+              </h2>
+              <p className="text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                Plans: 6 Months ({formatRwf(adminOverview?.state.config.sixMonthPriceRwf ?? 100_000)}) · 1 Year ({formatRwf(adminOverview?.state.config.yearlyPriceRwf ?? 250_000)})
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#090909]/40 dark:text-[#FFFFFF]/40" />
+                <input
+                  type="text"
+                  value={paymentSearch}
+                  onChange={(e) => setPaymentSearch(e.target.value)}
+                  placeholder="Search company, ref, phone..."
+                  className="w-52 rounded-lg border border-[#090909]/15 dark:border-[#FFFFFF]/15 bg-[#FFFFFF] dark:bg-[#181818] pl-8 pr-3 py-1.5 text-xs focus:border-[#D4AF37] focus:outline-none"
+                />
+              </div>
+              <div className="flex items-center gap-1 rounded-lg border border-[#090909]/10 dark:border-[#FFFFFF]/10 p-0.5">
+                {(['all', 'pending', 'verified', 'rejected'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setPaymentFilter(st)}
+                    className={`rounded-md px-2.5 py-1.5 text-[11px] font-semibold capitalize ${
+                      paymentFilter === st
+                        ? 'bg-[#D4AF37] text-[#090909]'
+                        : 'text-[#090909]/65 dark:text-[#FFFFFF]/65'
+                    }`}
+                  >
+                    {st}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
 
@@ -986,19 +1477,19 @@ export const AdminDashboardView: React.FC = () => {
               <thead>
                 <tr className="border-b border-[#090909]/10 dark:border-[#FFFFFF]/12 text-[#090909]/60 dark:text-[#FFFFFF]/60">
                   <th className="py-2.5 pr-4 font-semibold">Date</th>
-                  <th className="py-2.5 pr-4 font-semibold">Company</th>
-                  <th className="py-2.5 pr-4 font-semibold">Reference</th>
+                  <th className="py-2.5 pr-4 font-semibold">Company / Plan</th>
+                  <th className="py-2.5 pr-4 font-semibold">Reference / Phone</th>
                   <th className="py-2.5 pr-4 font-semibold">Method</th>
                   <th className="py-2.5 pr-4 font-semibold text-right">Amount</th>
                   <th className="py-2.5 pr-4 font-semibold">Status</th>
-                  <th className="py-2.5 pl-4 font-semibold text-right">Review</th>
+                  <th className="py-2.5 pl-4 font-semibold text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#090909]/8 dark:divide-[#FFFFFF]/8">
                 {filteredPayments.length === 0 ? (
                   <tr>
                     <td colSpan={7} className="py-10 text-center text-[#090909]/55 dark:text-[#FFFFFF]/55">
-                      No subscription payments recorded yet. Use <strong>Record Payment</strong> or submit a MoMo confirmation from the billing modal.
+                      No matching subscription payments found. Use <strong>Record Payment</strong> or submit a MoMo confirmation from the billing modal.
                     </td>
                   </tr>
                 ) : (
@@ -1007,14 +1498,24 @@ export const AdminDashboardView: React.FC = () => {
                       <td className="py-3 pr-4 font-mono tabular-nums text-[#090909]/75 dark:text-[#FFFFFF]/75">
                         {new Date(p.submittedAt).toLocaleDateString()}
                       </td>
-                      <td className="py-3 pr-4 font-semibold text-[#090909] dark:text-[#FFFFFF]">
-                        {p.companyName}
-                        <span className="ml-1.5 text-[10px] font-normal text-[#090909]/50 dark:text-[#FFFFFF]/50">
-                          {p.monthsCovered}m
-                        </span>
+                      <td className="py-3 pr-4">
+                        <p className="font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                          {p.companyName}
+                        </p>
+                        <p className="text-[10px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                          {p.monthsCovered === 12
+                            ? '1 Year Plan'
+                            : p.monthsCovered === 6
+                            ? '6 Months Plan'
+                            : `${p.monthsCovered} Month${p.monthsCovered === 1 ? '' : 's'}`}
+                          {p.notes ? ` · ${p.notes}` : ''}
+                        </p>
                       </td>
                       <td className="py-3 pr-4 font-mono text-[#090909]/80 dark:text-[#FFFFFF]/80">
-                        {p.referenceCode}
+                        <p>{p.referenceCode}</p>
+                        {p.payerPhone && (
+                          <p className="text-[10px] text-[#090909]/50 dark:text-[#FFFFFF]/50">{p.payerPhone}</p>
+                        )}
                       </td>
                       <td className="py-3 pr-4 text-[#090909]/75 dark:text-[#FFFFFF]/75">
                         {p.method}
@@ -1043,28 +1544,74 @@ export const AdminDashboardView: React.FC = () => {
                         </span>
                       </td>
                       <td className="py-3 pl-4 text-right">
-                        {p.status === 'pending' ? (
-                          <div className="inline-flex gap-1.5">
+                        <div className="inline-flex items-center justify-end gap-1.5">
+                          {p.status === 'pending' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void adminReviewPayment(p.id, 'verified')}
+                                className="rounded-md bg-[#16A34A] px-2.5 py-1 text-[11px] font-semibold text-[#FFFFFF]"
+                              >
+                                Verify
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void adminReviewPayment(p.id, 'rejected')}
+                                className="rounded-md border border-[#DC2626]/40 px-2 py-1 text-[11px] font-semibold text-[#DC2626]"
+                              >
+                                Reject
+                              </button>
+                            </>
+                          )}
+                          <button
+                            type="button"
+                            title="Edit payment"
+                            onClick={() => {
+                              setEditingPayment(p);
+                              setEditPayMonths(String(p.monthsCovered));
+                              setEditPayAmount(String(p.amountRwf));
+                              setEditPayMethod(p.method);
+                              setEditPayPhone(p.payerPhone || '');
+                              setEditPayRef(p.referenceCode || '');
+                              setEditPayStatus(p.status);
+                              setEditPayNotes(p.notes || '');
+                              setEditPayError(null);
+                            }}
+                            className="rounded-md border border-[#090909]/15 dark:border-[#FFFFFF]/15 p-1.5 text-[#090909]/70 dark:text-[#FFFFFF]/70 hover:border-[#D4AF37] hover:text-[#D4AF37]"
+                          >
+                            <Edit2 className="h-3 w-3" />
+                          </button>
+                          {confirmDeletePaymentId === p.id ? (
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await adminDeletePayment(p.id);
+                                  setConfirmDeletePaymentId(null);
+                                }}
+                                className="rounded-md bg-[#DC2626] px-2 py-1 text-[10px] font-semibold text-white"
+                              >
+                                Confirm
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePaymentId(null)}
+                                className="rounded-md border border-[#090909]/15 dark:border-[#FFFFFF]/15 px-1.5 py-1 text-[10px]"
+                              >
+                                No
+                              </button>
+                            </div>
+                          ) : (
                             <button
                               type="button"
-                              onClick={() => void adminReviewPayment(p.id, 'verified')}
-                              className="rounded-md bg-[#16A34A] px-2.5 py-1 text-[11px] font-semibold text-[#FFFFFF]"
+                              title="Delete payment"
+                              onClick={() => setConfirmDeletePaymentId(p.id)}
+                              className="rounded-md border border-[#090909]/15 dark:border-[#FFFFFF]/15 p-1.5 text-[#DC2626] hover:border-[#DC2626]"
                             >
-                              Verify
+                              <Trash2 className="h-3 w-3" />
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => void adminReviewPayment(p.id, 'rejected')}
-                              className="rounded-md border border-[#DC2626]/40 px-2 py-1 text-[11px] font-semibold text-[#DC2626]"
-                            >
-                              Reject
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="text-[11px] text-[#090909]/45 dark:text-[#FFFFFF]/45">
-                            {p.verifiedBy || '—'}
-                          </span>
-                        )}
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -1084,6 +1631,8 @@ export const AdminDashboardView: React.FC = () => {
             await adminUpdateConfig({
               systemName: cfgSystemName.trim() || 'Atelier Business Manager',
               monthlyPriceRwf: Number(cfgMonthlyPrice) || 10_000,
+              sixMonthPriceRwf: Number(cfgSixMonthPrice) || 100_000,
+              yearlyPriceRwf: Number(cfgYearlyPrice) || 250_000,
               trialDays: Number(cfgTrialDays) || 30,
               momoPaymentNumber: cfgMomoNumber.trim() || '+250793415218',
               momoAccountName: cfgMomoName.trim() || 'Atelier Business Manager',
@@ -1130,13 +1679,27 @@ export const AdminDashboardView: React.FC = () => {
 
             <div>
               <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
-                Monthly Subscription Fee (RWF)
+                6-Month Plan Price (RWF)
               </label>
               <input
                 type="number"
-                min={0}
-                value={cfgMonthlyPrice}
-                onChange={(e) => setCfgMonthlyPrice(e.target.value)}
+                min={1}
+                value={cfgSixMonthPrice}
+                onChange={(e) => setCfgSixMonthPrice(e.target.value)}
+                required
+                className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm font-mono text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
+                1-Year Plan Price (RWF)
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={cfgYearlyPrice}
+                onChange={(e) => setCfgYearlyPrice(e.target.value)}
                 required
                 className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm font-mono text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
               />
@@ -1152,6 +1715,20 @@ export const AdminDashboardView: React.FC = () => {
                 max={365}
                 value={cfgTrialDays}
                 onChange={(e) => setCfgTrialDays(e.target.value)}
+                required
+                className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm font-mono text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
+                Legacy Monthly Fee (RWF)
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={cfgMonthlyPrice}
+                onChange={(e) => setCfgMonthlyPrice(e.target.value)}
                 required
                 className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm font-mono text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
               />
@@ -1287,19 +1864,73 @@ export const AdminDashboardView: React.FC = () => {
                     <p className="truncate font-mono text-[11px] font-medium text-[#090909]/70 dark:text-[#FFFFFF]/70">
                       {t.table}
                     </p>
-                    <div className="mt-1 flex items-center justify-between">
-                      <span className="font-mono text-sm font-semibold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
-                        {t.ok ? `${t.count ?? 0} rows` : t.issue || 'error'}
+                    <div className="mt-1 flex items-center justify-between gap-1">
+                      <span className="font-mono text-sm font-semibold tabular-nums text-[#090909] dark:text-[#FFFFFF] truncate">
+                        {t.ok
+                          ? `${t.count ?? 0} rows`
+                          : t.missingColumns.length > 0
+                          ? `missing: ${t.missingColumns.join(', ')}`
+                          : t.issue || 'error'}
                       </span>
                       {t.ok ? (
-                        <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
+                        <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A] shrink-0" />
                       ) : (
-                        <AlertCircle className="h-3.5 w-3.5 text-[#DC2626]" />
+                        <AlertCircle className="h-3.5 w-3.5 text-[#DC2626] shrink-0" />
                       )}
                     </div>
                   </div>
                 ))}
               </div>
+              {adminDbStatus.summary && !adminDbStatus.allReady && (
+                <div className="rounded-xl border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-3.5 py-3 text-xs space-y-2.5">
+                  <p className="text-[#090909] dark:text-[#FFFFFF] font-medium">
+                    {adminDbStatus.summary}
+                  </p>
+                  {adminDbStatus.configured && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={sqlLoading}
+                        onClick={async () => {
+                          setSqlLoading(true);
+                          const sql = migrationSql || (await adminFetchMigrationSql());
+                          setSqlLoading(false);
+                          if (!sql) return;
+                          setMigrationSql(sql);
+                          try {
+                            await navigator.clipboard.writeText(sql);
+                            setSqlCopied(true);
+                            window.setTimeout(() => setSqlCopied(false), 2500);
+                          } catch {
+                            setSqlCopied(false);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#090909] dark:bg-[#D4AF37] px-3 py-1.5 text-xs font-semibold text-[#D4AF37] dark:text-[#090909] hover:opacity-90 disabled:opacity-50"
+                      >
+                        {sqlCopied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+                        {sqlCopied ? 'Copied SQL Script!' : sqlLoading ? 'Loading SQL...' : 'Copy Migration SQL'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void refreshAdminDbStatus(true)}
+                        disabled={adminDbLoading}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#090909]/20 dark:border-[#FFFFFF]/20 px-3 py-1.5 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] hover:border-[#D4AF37] disabled:opacity-50"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${adminDbLoading ? 'animate-spin' : ''}`} />
+                        Re-verify Schema
+                      </button>
+                      <span className="text-[11px] text-[#090909]/65 dark:text-[#FFFFFF]/65">
+                        Paste into Supabase Dashboard → SQL Editor → Run (safe to re-run, keeps all data).
+                      </span>
+                    </div>
+                  )}
+                  {migrationSql && (
+                    <pre className="max-h-48 overflow-auto rounded-lg border border-[#090909]/10 dark:border-[#FFFFFF]/10 bg-[#090909] p-3 font-mono text-[10px] leading-relaxed text-[#FFFFFF]/85">
+                      {migrationSql}
+                    </pre>
+                  )}
+                </div>
+              )}
               {adminDbStatus.writeProbeOk !== null && (
                 <p
                   className={`text-xs ${
@@ -1445,6 +2076,7 @@ export const AdminDashboardView: React.FC = () => {
                     <option value="trial">Trial</option>
                     <option value="active">Active</option>
                     <option value="expired">Expired</option>
+                    <option value="cancelled">Cancelled</option>
                   </select>
                 </div>
               </div>
@@ -1496,8 +2128,8 @@ export const AdminDashboardView: React.FC = () => {
                 setPayError(null);
                 const res = await adminRecordPayment({
                   companyId: payCompanyId,
-                  amountRwf: Number(payAmount) || 10_000,
-                  monthsCovered: Number(payMonths) || 1,
+                  amountRwf: Number(payAmount) || 100_000,
+                  monthsCovered: Number(payMonths) || 6,
                   method: payMethod,
                   referenceCode: payRef.trim() || undefined,
                   payerPhone: payPhone.trim() || undefined,
@@ -1530,22 +2162,20 @@ export const AdminDashboardView: React.FC = () => {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-semibold mb-1">Months</label>
+                  <label className="block text-xs font-semibold mb-1">Plan</label>
                   <select
                     value={payMonths}
                     onChange={(e) => {
                       const m = Number(e.target.value);
                       setPayMonths(e.target.value);
-                      const comp = companies.find((c) => c.id === payCompanyId);
-                      const unit = comp?.monthlyFeeRwf || adminOverview?.state.config.monthlyPriceRwf || 10_000;
-                      setPayAmount(String(unit * m));
+                      const sixMo = adminOverview?.state.config.sixMonthPriceRwf ?? 100_000;
+                      const yearly = adminOverview?.state.config.yearlyPriceRwf ?? 250_000;
+                      setPayAmount(String(m === 12 ? yearly : sixMo));
                     }}
                     className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono"
                   >
-                    <option value="1">1 Month</option>
-                    <option value="3">3 Months</option>
-                    <option value="6">6 Months</option>
-                    <option value="12">12 Months</option>
+                    <option value="6">6 Months ({formatRwf(adminOverview?.state.config.sixMonthPriceRwf ?? 100_000)})</option>
+                    <option value="12">1 Year ({formatRwf(adminOverview?.state.config.yearlyPriceRwf ?? 250_000)})</option>
                   </select>
                 </div>
                 <div>
@@ -1618,6 +2248,154 @@ export const AdminDashboardView: React.FC = () => {
                   className="rounded-xl bg-[#D4AF37] px-4 py-2 text-xs font-semibold text-[#090909]"
                 >
                   Save &amp; Activate
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT PAYMENT MODAL */}
+      {editingPayment && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#090909]/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-[#D4AF37]/60 bg-[#FFFFFF] dark:bg-[#121212] p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-lg font-bold text-[#090909] dark:text-[#FFFFFF]">
+                  Edit Payment
+                </h3>
+                <p className="text-xs text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                  {editingPayment.companyName} · {editingPayment.id}
+                </p>
+              </div>
+              <button type="button" onClick={() => setEditingPayment(null)}>
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setEditPayError(null);
+                const res = await adminUpdatePayment(editingPayment.id, {
+                  amountRwf: Number(editPayAmount) || 0,
+                  monthsCovered: Number(editPayMonths) || 6,
+                  method: editPayMethod,
+                  payerPhone: editPayPhone.trim(),
+                  referenceCode: editPayRef.trim() || undefined,
+                  status: editPayStatus,
+                  notes: editPayNotes.trim(),
+                });
+                if (!res.ok) {
+                  setEditPayError(res.error || 'Could not update payment.');
+                  return;
+                }
+                setEditingPayment(null);
+              }}
+              className="space-y-3"
+            >
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Plan Duration</label>
+                  <select
+                    value={editPayMonths}
+                    onChange={(e) => {
+                      const m = Number(e.target.value);
+                      setEditPayMonths(e.target.value);
+                      const sixMo = adminOverview?.state.config.sixMonthPriceRwf ?? 100_000;
+                      const yearly = adminOverview?.state.config.yearlyPriceRwf ?? 250_000;
+                      if (m === 6) setEditPayAmount(String(sixMo));
+                      else if (m === 12) setEditPayAmount(String(yearly));
+                    }}
+                    className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono"
+                  >
+                    <option value="6">6 Months</option>
+                    <option value="12">1 Year (12m)</option>
+                    <option value="1">1 Month</option>
+                    <option value="3">3 Months</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Amount (RWF)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    required
+                    value={editPayAmount}
+                    onChange={(e) => setEditPayAmount(e.target.value)}
+                    className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Status</label>
+                  <select
+                    value={editPayStatus}
+                    onChange={(e) => setEditPayStatus(e.target.value as PaymentStatus)}
+                    className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm"
+                  >
+                    <option value="pending">Pending</option>
+                    <option value="verified">Verified</option>
+                    <option value="rejected">Rejected</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Method</label>
+                  <select
+                    value={editPayMethod}
+                    onChange={(e) => setEditPayMethod(e.target.value as BillingPaymentMethod)}
+                    className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm"
+                  >
+                    <option value="MTN MoMo">MTN MoMo</option>
+                    <option value="Airtel Money">Airtel Money</option>
+                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="Cash">Cash</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Payer Phone</label>
+                  <input
+                    type="tel"
+                    value={editPayPhone}
+                    onChange={(e) => setEditPayPhone(e.target.value)}
+                    className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Reference Code</label>
+                  <input
+                    type="text"
+                    value={editPayRef}
+                    onChange={(e) => setEditPayRef(e.target.value)}
+                    className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1">Notes</label>
+                <input
+                  type="text"
+                  value={editPayNotes}
+                  onChange={(e) => setEditPayNotes(e.target.value)}
+                  className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm"
+                />
+              </div>
+              {editPayError && <p className="text-xs text-[#DC2626]">{editPayError}</p>}
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingPayment(null)}
+                  className="rounded-xl border border-[#090909]/15 dark:border-[#FFFFFF]/15 px-4 py-2 text-xs font-medium"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="rounded-xl bg-[#D4AF37] px-4 py-2 text-xs font-semibold text-[#090909]"
+                >
+                  Save Changes
                 </button>
               </div>
             </form>

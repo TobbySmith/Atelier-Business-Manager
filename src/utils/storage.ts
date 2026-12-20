@@ -2,11 +2,14 @@ import {
   BackupPayload,
   BusinessData,
   BusinessSettings,
+  Employee,
   Expense,
   Product,
   Purchase,
+  SalaryPayment,
   Sale,
   StockMovement,
+  TaxRecord,
 } from '../types/business';
 import { triggerFileDownload } from './fileDownload';
 
@@ -16,6 +19,9 @@ const BASE_KEYS = {
   purchases: 'dbm_purchases_v1',
   expenses: 'dbm_expenses_v1',
   stockMovements: 'dbm_stock_movements_v1',
+  employees: 'dbm_employees_v1',
+  salaryPayments: 'dbm_salary_payments_v1',
+  taxRecords: 'dbm_tax_records_v1',
   settings: 'dbm_settings_v1',
 } as const;
 
@@ -58,7 +64,38 @@ function getKeys(companyId?: string) {
     purchases: `${prefix}purchases_v1`,
     expenses: `${prefix}expenses_v1`,
     stockMovements: `${prefix}stock_movements_v1`,
+    employees: `${prefix}employees_v1`,
+    salaryPayments: `${prefix}salary_payments_v1`,
+    taxRecords: `${prefix}tax_records_v1`,
     settings: `${prefix}settings_v1`,
+  };
+}
+
+export const DEFAULT_TAX_SETTINGS = {
+  tinNumber: '',
+  vatRegistered: false,
+  vatRatePct: 18,
+  turnoverTaxRatePct: 3,
+  filingFrequency: 'Monthly' as const,
+};
+
+export function normalizeTaxSettings(raw: unknown): NonNullable<BusinessSettings['taxSettings']> {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const vatRate = Number(src.vatRatePct);
+  const turnoverRate = Number(src.turnoverTaxRatePct);
+  const freq = src.filingFrequency;
+  return {
+    tinNumber: typeof src.tinNumber === 'string' ? src.tinNumber.trim() : '',
+    vatRegistered: typeof src.vatRegistered === 'boolean' ? src.vatRegistered : false,
+    vatRatePct: Number.isFinite(vatRate) && vatRate >= 0 && vatRate <= 100 ? vatRate : DEFAULT_TAX_SETTINGS.vatRatePct,
+    turnoverTaxRatePct:
+      Number.isFinite(turnoverRate) && turnoverRate >= 0 && turnoverRate <= 100
+        ? turnoverRate
+        : DEFAULT_TAX_SETTINGS.turnoverTaxRatePct,
+    filingFrequency:
+      freq === 'Monthly' || freq === 'Quarterly' || freq === 'Annually'
+        ? freq
+        : DEFAULT_TAX_SETTINGS.filingFrequency,
   };
 }
 
@@ -69,6 +106,7 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
   dateFormat: 'YYYY-MM-DD',
   showRwandaInflation: true,
   themeMode: 'light',
+  taxSettings: { ...DEFAULT_TAX_SETTINGS },
 };
 
 export function createEmptyBusinessData(businessName = 'Rafotech', currency = 'RWF'): BusinessData {
@@ -78,7 +116,15 @@ export function createEmptyBusinessData(businessName = 'Rafotech', currency = 'R
     purchases: [],
     expenses: [],
     stockMovements: [],
-    settings: { ...DEFAULT_SETTINGS, businessName, currency },
+    employees: [],
+    salaryPayments: [],
+    taxRecords: [],
+    settings: {
+      ...DEFAULT_SETTINGS,
+      businessName,
+      currency,
+      taxSettings: { ...DEFAULT_TAX_SETTINGS },
+    },
   };
 }
 
@@ -105,6 +151,9 @@ export function loadBusinessData(companyId?: string): { data: BusinessData; erro
     const purchasesRaw = safeParseJson<unknown>(localStorage.getItem(keys.purchases), []);
     const expensesRaw = safeParseJson<unknown>(localStorage.getItem(keys.expenses), []);
     const movementsRaw = safeParseJson<unknown>(localStorage.getItem(keys.stockMovements), []);
+    const employeesRaw = safeParseJson<unknown>(localStorage.getItem(keys.employees), []);
+    const salaryPaymentsRaw = safeParseJson<unknown>(localStorage.getItem(keys.salaryPayments), []);
+    const taxRecordsRaw = safeParseJson<unknown>(localStorage.getItem(keys.taxRecords), []);
     const fallbackName = ns === 'rafotech' ? DEFAULT_SETTINGS.businessName : 'My Company';
     const settingsRaw = safeParseJson<Partial<BusinessSettings>>(
       localStorage.getItem(keys.settings),
@@ -139,6 +188,7 @@ export function loadBusinessData(companyId?: string): { data: BusinessData; erro
           : localStorage.getItem(THEME_STORAGE_KEY) === 'dark'
           ? 'dark'
           : 'light',
+      taxSettings: normalizeTaxSettings(settingsRaw?.taxSettings),
     };
 
     return {
@@ -149,6 +199,15 @@ export function loadBusinessData(companyId?: string): { data: BusinessData; erro
         expenses: isArrayOfObjects(expensesRaw) ? (expensesRaw as unknown as Expense[]) : [],
         stockMovements: isArrayOfObjects(movementsRaw)
           ? (movementsRaw as unknown as StockMovement[])
+          : [],
+        employees: isArrayOfObjects(employeesRaw)
+          ? (employeesRaw as unknown as Employee[])
+          : [],
+        salaryPayments: isArrayOfObjects(salaryPaymentsRaw)
+          ? (salaryPaymentsRaw as unknown as SalaryPayment[])
+          : [],
+        taxRecords: isArrayOfObjects(taxRecordsRaw)
+          ? (taxRecordsRaw as unknown as TaxRecord[])
           : [],
         settings,
       },
@@ -176,6 +235,9 @@ export function saveBusinessData(
     localStorage.setItem(keys.purchases, JSON.stringify(data.purchases));
     localStorage.setItem(keys.expenses, JSON.stringify(data.expenses));
     localStorage.setItem(keys.stockMovements, JSON.stringify(data.stockMovements));
+    localStorage.setItem(keys.employees, JSON.stringify(data.employees || []));
+    localStorage.setItem(keys.salaryPayments, JSON.stringify(data.salaryPayments || []));
+    localStorage.setItem(keys.taxRecords, JSON.stringify(data.taxRecords || []));
     localStorage.setItem(keys.settings, JSON.stringify(data.settings));
     if (data.settings.themeMode === 'dark' || data.settings.themeMode === 'light') {
       localStorage.setItem(THEME_STORAGE_KEY, data.settings.themeMode);
@@ -275,6 +337,7 @@ export function parseBackupJson(rawText: string): {
         candidate.settings?.themeMode === 'dark' || candidate.settings?.themeMode === 'light'
           ? candidate.settings.themeMode
           : 'light',
+      taxSettings: normalizeTaxSettings(candidate.settings?.taxSettings),
     };
 
     return {
@@ -286,6 +349,9 @@ export function parseBackupJson(rawText: string): {
         stockMovements: Array.isArray(candidate.stockMovements)
           ? candidate.stockMovements
           : [],
+        employees: Array.isArray(candidate.employees) ? candidate.employees : [],
+        salaryPayments: Array.isArray(candidate.salaryPayments) ? candidate.salaryPayments : [],
+        taxRecords: Array.isArray(candidate.taxRecords) ? candidate.taxRecords : [],
         settings,
       },
       error: null,

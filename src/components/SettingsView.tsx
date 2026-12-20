@@ -8,7 +8,6 @@ import {
   Moon,
   RefreshCw,
   Save,
-  ShieldCheck,
   Sun,
   Trash2,
   Upload,
@@ -50,8 +49,14 @@ export const SettingsView: React.FC = () => {
     showToast,
     subscription,
     setBillingModalOpen,
-    setActiveSection,
+    cancelSubscription,
+    refreshSubscription,
+    activeCompanyName,
   } = useBusiness();
+
+  useEffect(() => {
+    void refreshSubscription();
+  }, [refreshSubscription]);
 
   const isDark = themeMode === 'dark';
   const [syncingManual, setSyncingManual] = useState(false);
@@ -80,6 +85,10 @@ export const SettingsView: React.FC = () => {
   const [pendingRestore, setPendingRestore] = useState<BusinessData | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [clearModalOpen, setClearModalOpen] = useState(false);
+  const [cancelModalOpen, setCancelModalOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState('');
+  const [cancelSubmitting, setCancelSubmitting] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
 
   const logoInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
@@ -555,12 +564,18 @@ export const SettingsView: React.FC = () => {
               </div>
               <span
                 className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                  subscription?.isExpired
-                    ? 'bg-[#090909] text-[#D4AF37] border border-[#D4AF37]'
+                  subscription?.effectiveStatus === 'cancelled'
+                    ? 'bg-[#F97316]/15 text-[#F97316] border border-[#F97316]/40'
+                    : subscription?.isExpired
+                    ? 'bg-[#DC2626]/15 text-[#DC2626] border border-[#DC2626]/40'
+                    : subscription?.effectiveStatus === 'active'
+                    ? 'bg-[#16A34A]/15 text-[#16A34A]'
                     : 'bg-[#D4AF37]/15 text-[#090909] dark:text-[#D4AF37]'
                 }`}
               >
-                {subscription?.isExpired
+                {subscription?.effectiveStatus === 'cancelled'
+                  ? 'Cancelled'
+                  : subscription?.isExpired
                   ? 'Expired'
                   : subscription?.effectiveStatus === 'active'
                   ? 'Active Paid'
@@ -575,17 +590,28 @@ export const SettingsView: React.FC = () => {
                   {subscription?.company.name || data.settings.businessName}
                 </span>
               </div>
-              <div className="flex items-center justify-between">
-                <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65">Monthly Fee</span>
-                <span className="font-mono font-semibold text-[#090909] dark:text-[#FFFFFF] tabular-nums">
-                  {(subscription?.company.monthlyFeeRwf ?? 10000).toLocaleString('en-US')} RWF / month
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65">Subscription Plans</span>
+                <span className="font-mono font-semibold text-[#090909] dark:text-[#FFFFFF] tabular-nums text-right">
+                  {(subscription?.config.sixMonthPriceRwf ?? 100000).toLocaleString('en-US')} RWF / 6m ·{' '}
+                  {(subscription?.config.yearlyPriceRwf ?? 250000).toLocaleString('en-US')} RWF / yr
                 </span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65">Time Remaining</span>
-                <span className="font-mono font-semibold text-[#D4AF37] tabular-nums">
+                <span
+                  className={`font-mono font-semibold tabular-nums ${
+                    subscription?.effectiveStatus === 'cancelled'
+                      ? 'text-[#F97316]'
+                      : subscription?.isExpired
+                      ? 'text-[#DC2626]'
+                      : 'text-[#D4AF37]'
+                  }`}
+                >
                   {subscription
-                    ? subscription.isExpired
+                    ? subscription.effectiveStatus === 'cancelled'
+                      ? 'Cancelled'
+                      : subscription.isExpired
                       ? 'Renewal Required'
                       : `${subscription.daysRemaining} ${subscription.daysRemaining === 1 ? 'day' : 'days'} left`
                     : 'Loading...'}
@@ -593,9 +619,13 @@ export const SettingsView: React.FC = () => {
               </div>
               {subscription && (
                 <div className="flex items-center justify-between">
-                  <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65">Current Period Ends</span>
+                  <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65">
+                    {subscription.effectiveStatus === 'cancelled' ? 'Cancelled On' : 'Current Period Ends'}
+                  </span>
                   <span className="font-mono text-[#090909]/80 dark:text-[#FFFFFF]/80 tabular-nums">
-                    {new Date(subscription.company.currentPeriodEndsAt).toLocaleDateString()}
+                    {subscription.effectiveStatus === 'cancelled'
+                      ? new Date(subscription.company.updatedAt).toLocaleDateString()
+                      : new Date(subscription.company.currentPeriodEndsAt).toLocaleDateString()}
                   </span>
                 </div>
               )}
@@ -607,6 +637,22 @@ export const SettingsView: React.FC = () => {
               </div>
             </div>
 
+            {subscription?.effectiveStatus === 'cancelled' && (
+              <div className="rounded-xl border border-[#F97316]/35 bg-[#F97316]/10 px-3.5 py-2.5 text-xs text-[#090909]/85 dark:text-[#FFFFFF]/85 space-y-1">
+                <p className="font-semibold text-[#F97316]">
+                  Subscription cancelled and synced with the Admin Console.
+                </p>
+                {subscription.company.notes && (
+                  <p className="text-[11px] text-[#090909]/70 dark:text-[#FFFFFF]/70">
+                    {subscription.company.notes}
+                  </p>
+                )}
+                <p className="text-[11px] text-[#090909]/70 dark:text-[#FFFFFF]/70">
+                  All your business data remains safe. You can re-subscribe at any time.
+                </p>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               <button
                 type="button"
@@ -614,16 +660,34 @@ export const SettingsView: React.FC = () => {
                 className="inline-flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#090909] hover:bg-[#090909] hover:text-[#D4AF37] transition-colors"
               >
                 <CreditCard className="h-3.5 w-3.5" />
-                Manage / Pay via MoMo
+                {subscription?.effectiveStatus === 'cancelled'
+                  ? 'Re-subscribe via MoMo'
+                  : 'Manage / Pay via MoMo'}
               </button>
-              <button
-                type="button"
-                onClick={() => setActiveSection('admin')}
-                className="inline-flex items-center gap-2 rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 px-4 py-2.5 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] hover:border-[#D4AF37] transition-colors"
-              >
-                <ShieldCheck className="h-3.5 w-3.5 text-[#D4AF37]" />
-                Open Admin Console
-              </button>
+              {!subscription && (
+                <button
+                  type="button"
+                  onClick={() => void refreshSubscription()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 px-3.5 py-2.5 text-xs font-medium text-[#090909]/75 dark:text-[#FFFFFF]/75 hover:border-[#D4AF37]"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" />
+                  Refresh Status
+                </button>
+              )}
+              {subscription?.effectiveStatus !== 'cancelled' &&
+                subscription?.effectiveStatus !== 'suspended' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCancelError(null);
+                      setCancelReason('');
+                      setCancelModalOpen(true);
+                    }}
+                    className="inline-flex items-center gap-2 rounded-xl border border-[#F97316]/60 bg-[#F97316]/10 px-4 py-2.5 text-xs font-semibold text-[#F97316] hover:bg-[#F97316] hover:text-[#FFFFFF] transition-colors"
+                  >
+                    Cancel Subscription
+                  </button>
+                )}
             </div>
           </div>
 
@@ -724,7 +788,7 @@ export const SettingsView: React.FC = () => {
         message="This action permanently deletes every product, sale, purchase, operating expense, and stock movement from LocalStorage and cannot be undone without a JSON backup."
         onConfirm={() => {
           clearAllData();
-          setBusinessName('Rafotech');
+          setBusinessName(activeCompanyName || 'My Company');
           setCurrency('RWF');
           setDateFormat('YYYY-MM-DD');
           setLogoDataUrl(null);
@@ -732,6 +796,70 @@ export const SettingsView: React.FC = () => {
         }}
         onCancel={() => setClearModalOpen(false)}
       />
+
+      {/* Confirm Cancel Subscription Modal */}
+      {cancelModalOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#090909]/70 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="cancel-sub-title"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#F97316]/50 bg-[#FFFFFF] dark:bg-[#121212] p-6 shadow-2xl space-y-4">
+            <h3
+              id="cancel-sub-title"
+              className="text-lg font-semibold text-[#090909] dark:text-[#FFFFFF]"
+            >
+              Cancel Subscription?
+            </h3>
+            <p className="text-xs leading-relaxed text-[#090909]/70 dark:text-[#FFFFFF]/70">
+              Your cancellation will sync immediately to the Admin Console. All your business data remains safe, and you can re-subscribe anytime.
+            </p>
+            <div>
+              <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
+                Reason (Optional)
+              </label>
+              <input
+                type="text"
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="e.g. Pausing operations, switching plan..."
+                maxLength={200}
+                className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-xs text-[#090909] dark:text-[#FFFFFF] focus:border-[#F97316] focus:outline-none"
+              />
+            </div>
+            {cancelError && <p className="text-xs text-[#DC2626]">{cancelError}</p>}
+            <div className="flex items-center justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={cancelSubmitting}
+                onClick={() => setCancelModalOpen(false)}
+                className="rounded-xl border border-[#090909]/15 dark:border-[#FFFFFF]/20 px-4 py-2 text-xs font-medium text-[#090909] dark:text-[#FFFFFF]"
+              >
+                Keep Plan
+              </button>
+              <button
+                type="button"
+                disabled={cancelSubmitting}
+                onClick={async () => {
+                  setCancelError(null);
+                  setCancelSubmitting(true);
+                  const res = await cancelSubscription(cancelReason);
+                  setCancelSubmitting(false);
+                  if (!res.ok) {
+                    setCancelError(res.error || 'Could not cancel subscription.');
+                    return;
+                  }
+                  setCancelModalOpen(false);
+                }}
+                className="rounded-xl bg-[#F97316] px-4 py-2 text-xs font-semibold text-[#FFFFFF] hover:brightness-105 disabled:opacity-50"
+              >
+                {cancelSubmitting ? 'Cancelling...' : 'Confirm Cancellation'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Quick Individual CSV Export Reference */}
       <div className="rounded-2xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#FFFFFF] dark:bg-[#121212] p-6">

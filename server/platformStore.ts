@@ -18,6 +18,8 @@ import type {
 
 export const DEFAULT_SYSTEM_NAME = 'Atelier Business Manager';
 export const DEFAULT_MONTHLY_PRICE_RWF = 10_000;
+export const DEFAULT_SIX_MONTH_PRICE_RWF = 100_000;
+export const DEFAULT_YEARLY_PRICE_RWF = 250_000;
 export const DEFAULT_TRIAL_DAYS = 30;
 export const DEFAULT_MOMO_NUMBER = '+250793415218';
 export const DEFAULT_ACTIVE_COMPANY_ID = 'rafotech';
@@ -57,6 +59,8 @@ export function createDefaultPlatformConfig(): PlatformConfig {
   return {
     systemName: DEFAULT_SYSTEM_NAME,
     monthlyPriceRwf: DEFAULT_MONTHLY_PRICE_RWF,
+    sixMonthPriceRwf: DEFAULT_SIX_MONTH_PRICE_RWF,
+    yearlyPriceRwf: DEFAULT_YEARLY_PRICE_RWF,
     trialDays: DEFAULT_TRIAL_DAYS,
     momoPaymentNumber: DEFAULT_MOMO_NUMBER,
     momoAccountName: DEFAULT_SYSTEM_NAME,
@@ -123,6 +127,7 @@ function readJsonSafe<T>(filePath: string): T | null {
 
 export function computeEffectiveStatus(company: CompanyAccount, nowMs = Date.now()): SubscriptionStatus {
   if (company.status === 'suspended') return 'suspended';
+  if (company.status === 'cancelled') return 'cancelled';
   const endMs = new Date(company.currentPeriodEndsAt || company.trialEndsAt).getTime();
   if (!Number.isFinite(endMs) || endMs <= nowMs) {
     return 'expired';
@@ -194,6 +199,7 @@ export function computeAdminAnalytics(state: StoredPlatformState | PlatformState
   const trialCompanies = normalizedCompanies.filter((c) => c.effectiveStatus === 'trial').length;
   const activePaidCompanies = normalizedCompanies.filter((c) => c.effectiveStatus === 'active').length;
   const expiredCompanies = normalizedCompanies.filter((c) => c.effectiveStatus === 'expired').length;
+  const cancelledCompanies = normalizedCompanies.filter((c) => c.effectiveStatus === 'cancelled').length;
   const suspendedCompanies = normalizedCompanies.filter((c) => c.effectiveStatus === 'suspended').length;
 
   let totalCollectedRwf = 0;
@@ -216,7 +222,26 @@ export function computeAdminAnalytics(state: StoredPlatformState | PlatformState
 
   const monthlyRecurringRwf = normalizedCompanies
     .filter((c) => c.effectiveStatus === 'active' || c.effectiveStatus === 'trial')
-    .reduce((sum, c) => sum + Number(c.monthlyFeeRwf || state.config.monthlyPriceRwf), 0);
+    .reduce((sum, c) => {
+      const latestPayment = state.payments
+        .filter((p) => p.companyId === c.id && p.status !== 'rejected')
+        .sort(
+          (a, b) =>
+            new Date(b.verifiedAt || b.submittedAt).getTime() -
+            new Date(a.verifiedAt || a.submittedAt).getTime()
+        )[0];
+      if (latestPayment && latestPayment.monthsCovered > 0 && latestPayment.amountRwf > 0) {
+        return sum + Math.round(latestPayment.amountRwf / latestPayment.monthsCovered);
+      }
+      const planLower = (c.planName || '').toLowerCase();
+      if (planLower.includes('year') || Number(c.monthlyFeeRwf) === Number(state.config.yearlyPriceRwf)) {
+        return sum + Math.round(Number(c.monthlyFeeRwf || state.config.yearlyPriceRwf) / 12);
+      }
+      if (planLower.includes('6 month') || Number(c.monthlyFeeRwf) === Number(state.config.sixMonthPriceRwf)) {
+        return sum + Math.round(Number(c.monthlyFeeRwf || state.config.sixMonthPriceRwf) / 6);
+      }
+      return sum + Math.round(Number(state.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF) / 6);
+    }, 0);
 
   const months = getRecentMonths(6);
   const earliestMonthKey = months[0]?.monthKey || '';
@@ -277,13 +302,15 @@ export function computeAdminAnalytics(state: StoredPlatformState | PlatformState
       activePaid: existingAtMonth.filter((c) => c.effectiveStatus === 'active').length,
       onTrial: existingAtMonth.filter((c) => c.effectiveStatus === 'trial').length,
       expiredCount: existingAtMonth.filter((c) => c.effectiveStatus === 'expired').length,
+      cancelledCount: existingAtMonth.filter((c) => c.effectiveStatus === 'cancelled').length,
     };
   });
 
   const statusBreakdown: AdminAnalytics['statusBreakdown'] = [
     { name: 'Active Paid', key: 'active', value: activePaidCompanies, color: '#16A34A' },
     { name: '30-Day Trial', key: 'trial', value: trialCompanies, color: '#D4AF37' },
-    { name: 'Expired / Due', key: 'expired', value: expiredCompanies, color: '#DC2626' },
+    { name: 'Expired · Due', key: 'expired', value: expiredCompanies, color: '#DC2626' },
+    { name: 'Cancelled', key: 'cancelled', value: cancelledCompanies, color: '#F97316' },
     { name: 'Suspended', key: 'suspended', value: suspendedCompanies, color: '#71717A' },
   ];
 
@@ -302,11 +329,46 @@ export function computeAdminAnalytics(state: StoredPlatformState | PlatformState
     };
   });
 
+  const yearlyPrice = Number(state.config.yearlyPriceRwf || DEFAULT_YEARLY_PRICE_RWF);
+  const classifyPlan = (c: { planName?: string; monthlyFeeRwf?: number; effectiveStatus: SubscriptionStatus }) => {
+    const pl = (c.planName || '').toLowerCase();
+    if (pl.includes('year') || Number(c.monthlyFeeRwf) === yearlyPrice) return '1 Year Plan';
+    if (c.effectiveStatus === 'trial' && !pl.includes('6 month')) return 'Trial / Default';
+    return '6 Months Plan';
+  };
+  const planBuckets: Array<{ plan: string; color: string }> = [
+    { plan: '6 Months Plan', color: '#D4AF37' },
+    { plan: '1 Year Plan', color: '#16A34A' },
+    { plan: 'Trial / Default', color: '#38BDF8' },
+  ];
+  const planBreakdown = planBuckets.map(({ plan, color }) => {
+    const bucketCompanies = normalizedCompanies.filter((c) => classifyPlan(c) === plan);
+    const activeCount = bucketCompanies.filter(
+      (c) => c.effectiveStatus === 'active' || c.effectiveStatus === 'trial'
+    ).length;
+    const revenueRwf = state.payments
+      .filter((p) => {
+        if (p.status !== 'verified') return false;
+        if (plan === '1 Year Plan') return p.monthsCovered >= 12;
+        if (plan === '6 Months Plan') return p.monthsCovered >= 6 && p.monthsCovered < 12;
+        return p.monthsCovered < 6;
+      })
+      .reduce((sum, p) => sum + Number(p.amountRwf || 0), 0);
+    return {
+      plan,
+      companies: bucketCompanies.length,
+      activeCount,
+      revenueRwf,
+      color,
+    };
+  });
+
   return {
     totalCompanies: normalizedCompanies.length,
     trialCompanies,
     activePaidCompanies,
     expiredCompanies,
+    cancelledCompanies,
     suspendedCompanies,
     totalCollectedRwf,
     pendingApprovalRwf,
@@ -318,6 +380,7 @@ export function computeAdminAnalytics(state: StoredPlatformState | PlatformState
     userGrowthSeries,
     statusBreakdown,
     methodBreakdown,
+    planBreakdown,
   };
 }
 
@@ -379,7 +442,7 @@ export class PlatformStore {
             phone: String(r.phone || ''),
             planName: String(r.plan_name || 'Monthly Standard'),
             monthlyFeeRwf: Number(r.monthly_fee_rwf || DEFAULT_MONTHLY_PRICE_RWF),
-            status: (['trial', 'active', 'expired', 'suspended'].includes(String(r.status))
+            status: (['trial', 'active', 'expired', 'cancelled', 'suspended'].includes(String(r.status))
               ? String(r.status)
               : 'trial') as SubscriptionStatus,
             trialStartedAt: String(r.trial_started_at),
@@ -417,6 +480,8 @@ export class PlatformStore {
             ? {
                 systemName: String(cfgRow.system_name || DEFAULT_SYSTEM_NAME),
                 monthlyPriceRwf: Number(cfgRow.monthly_price_rwf || DEFAULT_MONTHLY_PRICE_RWF),
+                sixMonthPriceRwf: Number(cfgRow.six_month_price_rwf || DEFAULT_SIX_MONTH_PRICE_RWF),
+                yearlyPriceRwf: Number(cfgRow.yearly_price_rwf || DEFAULT_YEARLY_PRICE_RWF),
                 trialDays: Number(cfgRow.trial_days || DEFAULT_TRIAL_DAYS),
                 momoPaymentNumber: String(cfgRow.momo_payment_number || DEFAULT_MOMO_NUMBER),
                 momoAccountName: String(cfgRow.momo_account_name || DEFAULT_SYSTEM_NAME),
@@ -455,6 +520,12 @@ export class PlatformStore {
       if (!Array.isArray(existing.payments)) {
         existing.payments = [];
       }
+      if (!Number.isFinite(existing.config.sixMonthPriceRwf) || existing.config.sixMonthPriceRwf <= 0) {
+        existing.config.sixMonthPriceRwf = DEFAULT_SIX_MONTH_PRICE_RWF;
+      }
+      if (!Number.isFinite(existing.config.yearlyPriceRwf) || existing.config.yearlyPriceRwf <= 0) {
+        existing.config.yearlyPriceRwf = DEFAULT_YEARLY_PRICE_RWF;
+      }
       existing.companies = existing.companies.map((c) => ({
         ...c,
         loginEmail: c.loginEmail || c.ownerEmail || '',
@@ -473,21 +544,31 @@ export class PlatformStore {
     if (!this.supabase) return;
 
     try {
+      const cfgPayload = {
+        id: 'default',
+        system_name: next.config.systemName,
+        monthly_price_rwf: next.config.monthlyPriceRwf,
+        six_month_price_rwf: next.config.sixMonthPriceRwf ?? DEFAULT_SIX_MONTH_PRICE_RWF,
+        yearly_price_rwf: next.config.yearlyPriceRwf ?? DEFAULT_YEARLY_PRICE_RWF,
+        trial_days: next.config.trialDays,
+        momo_payment_number: next.config.momoPaymentNumber,
+        momo_account_name: next.config.momoAccountName,
+        updated_at: next.config.updatedAt,
+      };
       const cfgErr = (
-        await this.supabase.from('platform_config').upsert(
-          {
-            id: 'default',
-            system_name: next.config.systemName,
-            monthly_price_rwf: next.config.monthlyPriceRwf,
-            trial_days: next.config.trialDays,
-            momo_payment_number: next.config.momoPaymentNumber,
-            momo_account_name: next.config.momoAccountName,
-            updated_at: next.config.updatedAt,
-          },
-          { onConflict: 'id' }
-        )
+        await this.supabase.from('platform_config').upsert(cfgPayload, { onConflict: 'id' })
       ).error;
-      if (cfgErr) throw cfgErr;
+      if (cfgErr) {
+        const {
+          six_month_price_rwf: _six,
+          yearly_price_rwf: _yr,
+          ...legacyCfgPayload
+        } = cfgPayload;
+        const fallbackCfgErr = (
+          await this.supabase.from('platform_config').upsert(legacyCfgPayload, { onConflict: 'id' })
+        ).error;
+        if (fallbackCfgErr) throw fallbackCfgErr;
+      }
 
       if (next.companies.length > 0) {
         const compRows = next.companies.map((c) => ({
@@ -553,6 +634,18 @@ export class PlatformStore {
           )
         ).error;
         if (payErr) throw payErr;
+      }
+
+      const { data: existingPay } = await this.supabase.from('subscription_payments').select('id');
+      const keepPay = new Set(next.payments.map((p) => p.id));
+      const delPay = (existingPay || [])
+        .map((r: { id: string }) => r.id)
+        .filter((id: string) => !keepPay.has(id));
+      if (delPay.length > 0) {
+        const delPayErr = (
+          await this.supabase.from('subscription_payments').delete().in('id', delPay)
+        ).error;
+        if (delPayErr) throw delPayErr;
       }
       this.lastWriteError = null;
       this.lastWriteAt = new Date().toISOString();

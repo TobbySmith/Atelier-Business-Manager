@@ -1,4 +1,4 @@
-export type SubscriptionStatus = 'trial' | 'active' | 'expired' | 'suspended';
+export type SubscriptionStatus = 'trial' | 'active' | 'expired' | 'cancelled' | 'suspended';
 
 export type PaymentStatus = 'pending' | 'verified' | 'rejected';
 
@@ -7,6 +7,8 @@ export type BillingPaymentMethod = 'MTN MoMo' | 'Airtel Money' | 'Bank Transfer'
 export interface PlatformConfig {
   systemName: string;
   monthlyPriceRwf: number;
+  sixMonthPriceRwf: number;
+  yearlyPriceRwf: number;
   trialDays: number;
   momoPaymentNumber: string;
   momoAccountName: string;
@@ -88,6 +90,15 @@ export interface AdminGrowthPoint {
   activePaid: number;
   onTrial: number;
   expiredCount: number;
+  cancelledCount: number;
+}
+
+export interface AdminPlanBreakdownPoint {
+  plan: string;
+  companies: number;
+  activeCount: number;
+  revenueRwf: number;
+  color: string;
 }
 
 export interface AdminAnalytics {
@@ -95,6 +106,7 @@ export interface AdminAnalytics {
   trialCompanies: number;
   activePaidCompanies: number;
   expiredCompanies: number;
+  cancelledCompanies: number;
   suspendedCompanies: number;
   totalCollectedRwf: number;
   pendingApprovalRwf: number;
@@ -116,6 +128,7 @@ export interface AdminAnalytics {
     pendingRwf: number;
     count: number;
   }>;
+  planBreakdown: AdminPlanBreakdownPoint[];
 }
 
 export interface AdminOverviewPayload {
@@ -143,6 +156,7 @@ export interface SupabaseDbStatus {
   keyRole: 'service_role' | 'anon' | 'secret_key' | 'unknown' | 'missing';
   realtimeStatus: string;
   allReady: boolean;
+  summary?: string | null;
   lastWriteError: string | null;
   lastWriteAt: string | null;
   writeProbeOk: boolean | null;

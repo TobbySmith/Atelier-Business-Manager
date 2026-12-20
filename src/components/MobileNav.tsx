@@ -152,7 +152,9 @@ export const MobileNav: React.FC = () => {
                   setBillingModalOpen(true);
                 }}
                 className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors ${
-                  subscription?.isExpired
+                  subscription?.effectiveStatus === 'cancelled'
+                    ? 'border-[#F97316]/60 bg-[#F97316]/12 text-[#F97316]'
+                    : subscription?.isExpired
                     ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37]'
                     : 'border-[#FFFFFF]/12 bg-[#121212] text-[#FFFFFF]/85 hover:border-[#D4AF37]'
                 }`}
@@ -161,7 +163,9 @@ export const MobileNav: React.FC = () => {
                   <CreditCard className="h-3.5 w-3.5 shrink-0 text-[#D4AF37]" />
                   <span>
                     {subscription
-                      ? subscription.isExpired
+                      ? subscription.effectiveStatus === 'cancelled'
+                        ? 'Cancelled · Renew'
+                        : subscription.isExpired
                         ? 'Expired · Pay Now'
                         : subscription.effectiveStatus === 'active'
                         ? `Active · ${subscription.daysRemaining}d left`
@@ -170,9 +174,8 @@ export const MobileNav: React.FC = () => {
                   </span>
                 </span>
                 <span className="font-mono text-[10px] opacity-80 tabular-nums shrink-0">
-                  {subscription
-                    ? `${subscription.company.monthlyFeeRwf.toLocaleString('en-US')} RWF/mo`
-                    : '10,000 RWF/mo'}
+                  {Math.round((subscription?.config.sixMonthPriceRwf ?? 100_000) / 1000)}k/6m ·{' '}
+                  {Math.round((subscription?.config.yearlyPriceRwf ?? 250_000) / 1000)}k/yr
                 </span>
               </button>
               <div className="grid grid-cols-2 gap-2">

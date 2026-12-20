@@ -11,11 +11,15 @@ import { WebSocketServer, WebSocket } from 'ws';
 import type {
   BusinessData,
   BusinessSettings,
+  Employee,
   Expense,
   Product,
   Purchase,
+  SalaryPayment,
   Sale,
   StockMovement,
+  TaxRecord,
+  TaxSettings,
 } from './src/types/business.ts';
 
 import { getLiveRwandaInflation } from './server/rwandaInflation.ts';
@@ -23,6 +27,8 @@ import {
   buildCompanySubscriptionView,
   computeAdminAnalytics,
   DEFAULT_ACTIVE_COMPANY_ID,
+  DEFAULT_SIX_MONTH_PRICE_RWF,
+  DEFAULT_YEARLY_PRICE_RWF,
   generatePaymentId,
   PlatformStore,
   sanitizeCompany,
@@ -59,6 +65,37 @@ const SESSION_SECRET =
     ? process.env.SESSION_SECRET
     : crypto.randomBytes(32).toString('hex');
 
+const DEFAULT_TAX_SETTINGS: TaxSettings = {
+  tinNumber: '',
+  vatRegistered: false,
+  vatRatePct: 18,
+  turnoverTaxRatePct: 3,
+  filingFrequency: 'Monthly',
+};
+
+function normalizeTaxSettings(raw: unknown): TaxSettings {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const vatRate = Number(src.vatRatePct);
+  const turnoverRate = Number(src.turnoverTaxRatePct);
+  const freq = src.filingFrequency;
+  return {
+    tinNumber: typeof src.tinNumber === 'string' ? src.tinNumber.trim().slice(0, 64) : '',
+    vatRegistered: typeof src.vatRegistered === 'boolean' ? src.vatRegistered : false,
+    vatRatePct:
+      Number.isFinite(vatRate) && vatRate >= 0 && vatRate <= 100
+        ? vatRate
+        : DEFAULT_TAX_SETTINGS.vatRatePct,
+    turnoverTaxRatePct:
+      Number.isFinite(turnoverRate) && turnoverRate >= 0 && turnoverRate <= 100
+        ? turnoverRate
+        : DEFAULT_TAX_SETTINGS.turnoverTaxRatePct,
+    filingFrequency:
+      freq === 'Monthly' || freq === 'Quarterly' || freq === 'Annually'
+        ? freq
+        : DEFAULT_TAX_SETTINGS.filingFrequency,
+  };
+}
+
 const DEFAULT_SETTINGS: BusinessSettings = {
   businessName: 'Rafotech',
   logoDataUrl: null,
@@ -66,6 +103,7 @@ const DEFAULT_SETTINGS: BusinessSettings = {
   dateFormat: 'YYYY-MM-DD',
   showRwandaInflation: true,
   themeMode: 'light',
+  taxSettings: { ...DEFAULT_TAX_SETTINGS },
 };
 
 function createEmptyData(): BusinessData {
@@ -75,7 +113,10 @@ function createEmptyData(): BusinessData {
     purchases: [],
     expenses: [],
     stockMovements: [],
-    settings: { ...DEFAULT_SETTINGS },
+    employees: [],
+    salaryPayments: [],
+    taxRecords: [],
+    settings: { ...DEFAULT_SETTINGS, taxSettings: { ...DEFAULT_TAX_SETTINGS } },
   };
 }
 
@@ -115,6 +156,9 @@ const REQUIRED_SUPABASE_TABLES = [
   'purchases',
   'expenses',
   'stock_movements',
+  'employees',
+  'salary_payments',
+  'tax_records',
   'business_settings',
 ] as const;
 
@@ -124,6 +168,9 @@ const MULTI_TENANT_TABLES = new Set([
   'purchases',
   'expenses',
   'stock_movements',
+  'employees',
+  'salary_payments',
+  'tax_records',
   'business_settings',
 ]);
 
@@ -139,6 +186,7 @@ async function diagnoseSupabase(options?: { runWriteProbe?: boolean }) {
       keyRole,
       realtimeStatus: 'DISABLED',
       allReady: false,
+      summary: 'Supabase environment variables (SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY) are not configured on this server. Real-time sync is currently using local server storage and WebSockets.',
       lastWriteError: lastDbWriteError || platformStore.lastWriteError,
       lastWriteAt: lastDbWriteAt || platformStore.lastWriteAt,
       writeProbeOk: null as boolean | null,
@@ -156,8 +204,18 @@ async function diagnoseSupabase(options?: { runWriteProbe?: boolean }) {
   }
 
   const extraColumnChecks: Record<string, string[]> = {
+    platform_config: ['six_month_price_rwf', 'yearly_price_rwf'],
     platform_companies: ['login_email', 'password_hash'],
-    business_settings: ['show_rwanda_inflation', 'theme_mode', 'pin_hash'],
+    business_settings: [
+      'show_rwanda_inflation',
+      'theme_mode',
+      'tin_number',
+      'vat_registered',
+      'vat_rate_pct',
+      'turnover_tax_rate_pct',
+      'tax_filing_frequency',
+      'pin_hash',
+    ],
   };
 
   const tables = await Promise.all(
@@ -275,11 +333,39 @@ async function diagnoseSupabase(options?: { runWriteProbe?: boolean }) {
     }
   }
 
+  const missingTables = tables
+    .filter((t) => !t.ok && t.issue === 'table_missing')
+    .map((t) => t.table);
+  const tablesWithMissingCols = tables
+    .filter((t) => !t.ok && t.missingColumns.length > 0)
+    .map((t) => `${t.table} (${t.missingColumns.join(', ')})`);
+  const otherIssues = tables
+    .filter((t) => !t.ok && t.issue !== 'table_missing' && t.missingColumns.length === 0)
+    .map((t) => `${t.table} (${t.issue || t.errorCode || 'error'})`);
+
+  const summaryParts: string[] = [];
+  if (missingTables.length > 0) {
+    summaryParts.push(`Missing tables: ${missingTables.join(', ')}`);
+  }
+  if (tablesWithMissingCols.length > 0) {
+    summaryParts.push(`Missing columns: ${tablesWithMissingCols.join('; ')}`);
+  }
+  if (otherIssues.length > 0) {
+    summaryParts.push(`Issues: ${otherIssues.join(', ')}`);
+  }
+  const summary =
+    summaryParts.length > 0
+      ? `${summaryParts.join(' · ')}. Copy and run the SQL migration in Supabase SQL Editor, then click Re-verify.`
+      : writeProbeOk === false
+      ? `Write probe failed: ${writeProbeError || 'Check SUPABASE_SERVICE_ROLE_KEY and table permissions.'}`
+      : null;
+
   return {
     configured: true,
     keyRole,
     realtimeStatus: supabaseRealtimeStatus,
     allReady: tables.every((t) => t.ok) && writeProbeOk !== false,
+    summary,
     lastWriteError: lastDbWriteError || platformStore.lastWriteError,
     lastWriteAt: lastDbWriteAt || platformStore.lastWriteAt,
     writeProbeOk,
@@ -368,6 +454,7 @@ async function saveStoredPinHash(pinHash: string): Promise<void> {
     const { error } = await supabase.from('business_settings').upsert(
       {
         id: 'default',
+        company_id: DEFAULT_ACTIVE_COMPANY_ID,
         pin_hash: pinHash,
         updated_at: new Date().toISOString(),
       },
@@ -613,6 +700,9 @@ const VALID_SYNC_COLLECTIONS = new Set<SyncCollection>([
   'purchases',
   'expenses',
   'stockMovements',
+  'employees',
+  'salaryPayments',
+  'taxRecords',
 ]);
 
 function createEmptyDataForCompany(companyId: string, fallbackName?: string, currency = 'RWF'): BusinessData {
@@ -625,6 +715,9 @@ function createEmptyDataForCompany(companyId: string, fallbackName?: string, cur
     purchases: [],
     expenses: [],
     stockMovements: [],
+    employees: [],
+    salaryPayments: [],
+    taxRecords: [],
     settings: {
       ...DEFAULT_SETTINGS,
       businessName: (fallbackName || 'My Company').trim() || 'My Company',
@@ -675,6 +768,9 @@ function computeStateHash(data: BusinessData): string {
     purchases: data.purchases,
     expenses: data.expenses,
     stockMovements: data.stockMovements,
+    employees: data.employees || [],
+    salaryPayments: data.salaryPayments || [],
+    taxRecords: data.taxRecords || [],
     settings: data.settings,
   });
   return crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 24);
@@ -837,6 +933,9 @@ async function deleteTenantData(companyId: string): Promise<void> {
       supabase.from('purchases').delete().eq('company_id', safeId),
       supabase.from('expenses').delete().eq('company_id', safeId),
       supabase.from('stock_movements').delete().eq('company_id', safeId),
+      supabase.from('employees').delete().eq('company_id', safeId),
+      supabase.from('salary_payments').delete().eq('company_id', safeId),
+      supabase.from('tax_records').delete().eq('company_id', safeId),
       supabase.from('business_settings').delete().eq('company_id', safeId),
     ]);
   }
@@ -862,7 +961,7 @@ async function loadAuthoritativeData(
   if (supabase) {
     try {
       const settingsRowId = getSettingsRowId(safeId);
-      const [prodRes, saleRes, purRes, expRes, movRes, setRes] = await Promise.all([
+      const [prodRes, saleRes, purRes, expRes, movRes, empRes, salPayRes, taxRes, setRes] = await Promise.all([
         supabase
           .from('products')
           .select('*')
@@ -888,6 +987,21 @@ async function loadAuthoritativeData(
           .select('*')
           .eq('company_id', safeId)
           .order('date', { ascending: false }),
+        supabase
+          .from('employees')
+          .select('*')
+          .eq('company_id', safeId)
+          .order('start_date', { ascending: false }),
+        supabase
+          .from('salary_payments')
+          .select('*')
+          .eq('company_id', safeId)
+          .order('payment_date', { ascending: false }),
+        supabase
+          .from('tax_records')
+          .select('*')
+          .eq('company_id', safeId)
+          .order('due_date', { ascending: false }),
         supabase.from('business_settings').select('*').eq('id', settingsRowId).maybeSingle(),
       ]);
 
@@ -964,6 +1078,92 @@ async function loadAuthoritativeData(
       }));
 
       const localMirror = readLocalFileJson<BusinessData>(files.dataFile, emptySeed);
+
+      let employees: Employee[] = Array.isArray(localMirror.employees) ? localMirror.employees : [];
+      if (!empRes.error) {
+        employees = (empRes.data || []).map((r) => ({
+          id: fromDbId(safeId, String(r.id)),
+          fullName: String(r.full_name || ''),
+          role: String(r.role || 'Staff'),
+          department: String(r.department || 'Operations'),
+          phone: String(r.phone || ''),
+          email: r.email ? String(r.email) : undefined,
+          monthlySalary: Number(r.monthly_salary || 0),
+          paymentMethod: (['Cash', 'Mobile Money', 'Bank', 'Credit'].includes(String(r.payment_method))
+            ? String(r.payment_method)
+            : 'Mobile Money') as Employee['paymentMethod'],
+          startDate: String(r.start_date || new Date().toISOString().slice(0, 10)),
+          status: r.status === 'inactive' ? 'inactive' : 'active',
+          notes: r.notes ? String(r.notes) : undefined,
+        }));
+      } else if (!isMissingTableError(empRes.error)) {
+        console.warn(`Supabase employees read warning for ${safeId}:`, empRes.error);
+      }
+
+      let salaryPayments: SalaryPayment[] = Array.isArray(localMirror.salaryPayments)
+        ? localMirror.salaryPayments
+        : [];
+      if (!salPayRes.error) {
+        salaryPayments = (salPayRes.data || []).map((r) => ({
+          id: fromDbId(safeId, String(r.id)),
+          employeeId: fromDbId(safeId, String(r.employee_id)),
+          employeeName: String(r.employee_name || ''),
+          role: String(r.role || 'Staff'),
+          payPeriod: String(r.pay_period || new Date().toISOString().slice(0, 7)),
+          amount: Number(r.amount || 0),
+          bonus: Number(r.bonus || 0),
+          deductions: Number(r.deductions || 0),
+          netAmount: Number(r.net_amount || 0),
+          paymentDate: String(r.payment_date || new Date().toISOString().slice(0, 10)),
+          paymentMethod: (['Cash', 'Mobile Money', 'Bank', 'Credit'].includes(String(r.payment_method))
+            ? String(r.payment_method)
+            : 'Mobile Money') as SalaryPayment['paymentMethod'],
+          status: (['paid', 'pending', 'partial'].includes(String(r.status))
+            ? String(r.status)
+            : 'paid') as SalaryPayment['status'],
+          reference: r.reference ? String(r.reference) : undefined,
+          expenseId: r.expense_id ? fromDbId(safeId, String(r.expense_id)) : undefined,
+          notes: r.notes ? String(r.notes) : undefined,
+        }));
+      } else if (!isMissingTableError(salPayRes.error)) {
+        console.warn(`Supabase salary_payments read warning for ${safeId}:`, salPayRes.error);
+      }
+
+      let taxRecords: TaxRecord[] = Array.isArray(localMirror.taxRecords)
+        ? localMirror.taxRecords
+        : [];
+      if (!taxRes.error) {
+        taxRecords = (taxRes.data || []).map((r) => ({
+          id: fromDbId(safeId, String(r.id)),
+          taxType: (['VAT', 'Income Tax', 'PAYE', 'Withholding Tax', 'RSSB', 'Local Levy', 'Other'].includes(
+            String(r.tax_type)
+          )
+            ? String(r.tax_type)
+            : 'VAT') as TaxRecord['taxType'],
+          title: String(r.title || ''),
+          period: String(r.period || new Date().toISOString().slice(0, 7)),
+          ratePct: Number(r.rate_pct || 0),
+          taxableBase: Number(r.taxable_base || 0),
+          amount: Number(r.amount || 0),
+          amountPaid: Number(r.amount_paid || 0),
+          dueDate: String(r.due_date || new Date().toISOString()),
+          paidDate: r.paid_date ? String(r.paid_date) : undefined,
+          status: (['pending', 'filed', 'paid', 'overdue'].includes(String(r.status))
+            ? String(r.status)
+            : 'pending') as TaxRecord['status'],
+          paymentMethod:
+            r.payment_method &&
+            ['Cash', 'Mobile Money', 'Bank', 'Credit'].includes(String(r.payment_method))
+              ? (String(r.payment_method) as TaxRecord['paymentMethod'])
+              : undefined,
+          reference: r.reference ? String(r.reference) : undefined,
+          expenseId: r.expense_id ? fromDbId(safeId, String(r.expense_id)) : undefined,
+          notes: r.notes ? String(r.notes) : undefined,
+        }));
+      } else if (!isMissingTableError(taxRes.error)) {
+        console.warn(`Supabase tax_records read warning for ${safeId}:`, taxRes.error);
+      }
+
       const sRow = setRes.data;
       const defaultName =
         safeId === DEFAULT_ACTIVE_COMPANY_ID
@@ -997,8 +1197,36 @@ async function loadAuthoritativeData(
                 : localMirror.settings?.themeMode === 'dark'
                 ? 'dark'
                 : 'light',
+            taxSettings: normalizeTaxSettings({
+              tinNumber:
+                typeof sRow.tin_number === 'string'
+                  ? sRow.tin_number
+                  : localMirror.settings?.taxSettings?.tinNumber,
+              vatRegistered:
+                typeof sRow.vat_registered === 'boolean'
+                  ? sRow.vat_registered
+                  : localMirror.settings?.taxSettings?.vatRegistered,
+              vatRatePct:
+                sRow.vat_rate_pct !== undefined && sRow.vat_rate_pct !== null
+                  ? Number(sRow.vat_rate_pct)
+                  : localMirror.settings?.taxSettings?.vatRatePct,
+              turnoverTaxRatePct:
+                sRow.turnover_tax_rate_pct !== undefined && sRow.turnover_tax_rate_pct !== null
+                  ? Number(sRow.turnover_tax_rate_pct)
+                  : localMirror.settings?.taxSettings?.turnoverTaxRatePct,
+              filingFrequency:
+                sRow.tax_filing_frequency === 'Monthly' ||
+                sRow.tax_filing_frequency === 'Quarterly' ||
+                sRow.tax_filing_frequency === 'Annually'
+                  ? sRow.tax_filing_frequency
+                  : localMirror.settings?.taxSettings?.filingFrequency,
+            }),
           }
-        : { ...emptySeed.settings, ...localMirror.settings };
+        : {
+            ...emptySeed.settings,
+            ...localMirror.settings,
+            taxSettings: normalizeTaxSettings(localMirror.settings?.taxSettings),
+          };
 
       const hydrated: BusinessData = {
         products,
@@ -1006,6 +1234,9 @@ async function loadAuthoritativeData(
         purchases,
         expenses,
         stockMovements,
+        employees,
+        salaryPayments,
+        taxRecords,
         settings,
       };
       writeLocalFileJson(files.dataFile, hydrated);
@@ -1025,10 +1256,29 @@ async function loadAuthoritativeData(
   }
 
   const fallback = readLocalFileJson<BusinessData>(files.dataFile, emptySeed);
-  return fallback;
+  return {
+    ...fallback,
+    employees: Array.isArray(fallback.employees) ? fallback.employees : [],
+    salaryPayments: Array.isArray(fallback.salaryPayments) ? fallback.salaryPayments : [],
+    taxRecords: Array.isArray(fallback.taxRecords) ? fallback.taxRecords : [],
+  };
 }
 
 let loggedMissingCompanyIdNotice = false;
+let loggedMissingPayrollTablesNotice = false;
+let loggedMissingTaxTableNotice = false;
+
+function isMissingTableError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const msg = String((err as { message?: string }).message || '');
+  const code = String((err as { code?: string }).code || '');
+  return (
+    code === '42P01' ||
+    code === 'PGRST205' ||
+    msg.includes('Could not find the table') ||
+    (msg.includes('relation') && msg.includes('does not exist'))
+  );
+}
 
 function isMissingCompanyIdColumnError(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
@@ -1066,6 +1316,12 @@ async function saveAuthoritativeData(
     const purDbIds = nextData.purchases.map((p) => toDbId(safeId, p.id));
     const expDbIds = nextData.expenses.map((e) => toDbId(safeId, e.id));
     const movDbIds = nextData.stockMovements.map((m) => toDbId(safeId, m.id));
+    const employeesList = Array.isArray(nextData.employees) ? nextData.employees : [];
+    const salaryPaymentsList = Array.isArray(nextData.salaryPayments) ? nextData.salaryPayments : [];
+    const taxRecordsList = Array.isArray(nextData.taxRecords) ? nextData.taxRecords : [];
+    const empDbIds = employeesList.map((e) => toDbId(safeId, e.id));
+    const salPayDbIds = salaryPaymentsList.map((s) => toDbId(safeId, s.id));
+    const taxDbIds = taxRecordsList.map((t) => toDbId(safeId, t.id));
 
     try {
       await Promise.all([
@@ -1165,6 +1421,121 @@ async function saveAuthoritativeData(
           movDbIds
         ),
         (async () => {
+          try {
+            await syncRowsInTableForCompany(
+              safeId,
+              'employees',
+              employeesList.map((e) => ({
+                id: toDbId(safeId, e.id),
+                company_id: safeId,
+                full_name: String(e.fullName || 'Employee'),
+                role: String(e.role || 'Staff'),
+                department: String(e.department || 'Operations'),
+                phone: String(e.phone || ''),
+                email: e.email || null,
+                monthly_salary: toSafeNum(e.monthlySalary),
+                payment_method: String(e.paymentMethod || 'Mobile Money'),
+                start_date: String(e.startDate || todayIso),
+                status: e.status === 'inactive' ? 'inactive' : 'active',
+                notes: e.notes || null,
+                updated_at: nowIso,
+              })),
+              empDbIds
+            );
+          } catch (empErr) {
+            if (isMissingTableError(empErr)) {
+              if (!loggedMissingPayrollTablesNotice) {
+                loggedMissingPayrollTablesNotice = true;
+                console.warn(
+                  'Supabase payroll tables (employees / salary_payments) not found yet. Run /supabase/schema.sql in Supabase SQL Editor to persist them in Postgres.'
+                );
+              }
+              return;
+            }
+            throw empErr;
+          }
+        })(),
+        (async () => {
+          try {
+            await syncRowsInTableForCompany(
+              safeId,
+              'salary_payments',
+              salaryPaymentsList.map((s) => ({
+                id: toDbId(safeId, s.id),
+                company_id: safeId,
+                employee_id: toDbId(safeId, s.employeeId),
+                employee_name: String(s.employeeName || ''),
+                role: String(s.role || 'Staff'),
+                pay_period: String(s.payPeriod || todayIso.slice(0, 7)),
+                amount: toSafeNum(s.amount),
+                bonus: toSafeNum(s.bonus),
+                deductions: toSafeNum(s.deductions),
+                net_amount: toSafeNum(s.netAmount),
+                payment_date: String(s.paymentDate || todayIso),
+                payment_method: String(s.paymentMethod || 'Mobile Money'),
+                status: s.status === 'pending' || s.status === 'partial' ? s.status : 'paid',
+                reference: s.reference || null,
+                expense_id: s.expenseId ? toDbId(safeId, s.expenseId) : null,
+                notes: s.notes || null,
+                updated_at: nowIso,
+              })),
+              salPayDbIds
+            );
+          } catch (salErr) {
+            if (isMissingTableError(salErr)) {
+              if (!loggedMissingPayrollTablesNotice) {
+                loggedMissingPayrollTablesNotice = true;
+                console.warn(
+                  'Supabase payroll tables (employees / salary_payments) not found yet. Run /supabase/schema.sql in Supabase SQL Editor to persist them in Postgres.'
+                );
+              }
+              return;
+            }
+            throw salErr;
+          }
+        })(),
+        (async () => {
+          try {
+            await syncRowsInTableForCompany(
+              safeId,
+              'tax_records',
+              taxRecordsList.map((t) => ({
+                id: toDbId(safeId, t.id),
+                company_id: safeId,
+                tax_type: String(t.taxType || 'VAT'),
+                title: String(t.title || 'Tax Return'),
+                period: String(t.period || todayIso.slice(0, 7)),
+                rate_pct: toSafeNum(t.ratePct),
+                taxable_base: toSafeNum(t.taxableBase),
+                amount: toSafeNum(t.amount),
+                amount_paid: toSafeNum(t.amountPaid),
+                due_date: String(t.dueDate || nowIso),
+                paid_date: t.paidDate || null,
+                status: ['pending', 'filed', 'paid', 'overdue'].includes(t.status)
+                  ? t.status
+                  : 'pending',
+                payment_method: t.paymentMethod || null,
+                reference: t.reference || null,
+                expense_id: t.expenseId ? toDbId(safeId, t.expenseId) : null,
+                notes: t.notes || null,
+                updated_at: nowIso,
+              })),
+              taxDbIds
+            );
+          } catch (taxErr) {
+            if (isMissingTableError(taxErr)) {
+              if (!loggedMissingTaxTableNotice) {
+                loggedMissingTaxTableNotice = true;
+                console.warn(
+                  'Supabase tax_records table not found yet. Run /supabase/schema.sql in Supabase SQL Editor to persist tax records in Postgres.'
+                );
+              }
+              return;
+            }
+            throw taxErr;
+          }
+        })(),
+        (async () => {
           const baseRow = {
             id: settingsRowId,
             company_id: safeId,
@@ -1174,20 +1545,39 @@ async function saveAuthoritativeData(
             date_format: nextData.settings.dateFormat,
             updated_at: nowIso,
           };
-          const extendedRes = await supabase.from('business_settings').upsert(
-            {
-              ...baseRow,
-              show_rwanda_inflation: nextData.settings.showRwandaInflation !== false,
-              theme_mode: nextData.settings.themeMode === 'dark' ? 'dark' : 'light',
-            },
-            { onConflict: 'id' }
-          );
-          if (extendedRes.error) {
-            if (isMissingCompanyIdColumnError(extendedRes.error)) {
-              throw extendedRes.error;
+          const normalizedTax = normalizeTaxSettings(nextData.settings.taxSettings);
+          const extendedBaseRow = {
+            ...baseRow,
+            show_rwanda_inflation: nextData.settings.showRwandaInflation !== false,
+            theme_mode: nextData.settings.themeMode === 'dark' ? 'dark' : 'light',
+          };
+          const fullRow = {
+            ...extendedBaseRow,
+            tin_number: normalizedTax.tinNumber || null,
+            vat_registered: normalizedTax.vatRegistered,
+            vat_rate_pct: normalizedTax.vatRatePct,
+            turnover_tax_rate_pct: normalizedTax.turnoverTaxRatePct,
+            tax_filing_frequency: normalizedTax.filingFrequency,
+          };
+          const fullRes = await supabase
+            .from('business_settings')
+            .upsert(fullRow, { onConflict: 'id' });
+          if (fullRes.error) {
+            if (isMissingCompanyIdColumnError(fullRes.error)) {
+              throw fullRes.error;
             }
-            const retry = await supabase.from('business_settings').upsert(baseRow, { onConflict: 'id' });
-            if (retry.error) throw retry.error;
+            const extendedRes = await supabase
+              .from('business_settings')
+              .upsert(extendedBaseRow, { onConflict: 'id' });
+            if (extendedRes.error) {
+              if (isMissingCompanyIdColumnError(extendedRes.error)) {
+                throw extendedRes.error;
+              }
+              const retry = await supabase
+                .from('business_settings')
+                .upsert(baseRow, { onConflict: 'id' });
+              if (retry.error) throw retry.error;
+            }
           }
         })(),
       ]);
@@ -1206,7 +1596,9 @@ async function saveAuthoritativeData(
             'Supabase tables are missing the multi-tenant company_id column. Run /supabase/schema.sql in Supabase SQL Editor to enable full multi-tenant cloud sync.'
           );
         }
-        return;
+        throw new Error(
+          'Database schema update required: run /supabase/schema.sql in Supabase SQL Editor to sync records.'
+        );
       }
       console.error(`Supabase write failed for company "${safeId}":`, err);
       throw err;
@@ -1234,6 +1626,9 @@ function validateBusinessData(body: unknown): BusinessData | null {
     purchases: candidate.purchases,
     expenses: candidate.expenses,
     stockMovements: candidate.stockMovements,
+    employees: Array.isArray(candidate.employees) ? candidate.employees : [],
+    salaryPayments: Array.isArray(candidate.salaryPayments) ? candidate.salaryPayments : [],
+    taxRecords: Array.isArray(candidate.taxRecords) ? candidate.taxRecords : [],
     settings: {
       businessName:
         String(candidate.settings.businessName || DEFAULT_SETTINGS.businessName) ===
@@ -1259,6 +1654,7 @@ function validateBusinessData(body: unknown): BusinessData | null {
         candidate.settings.themeMode === 'dark' || candidate.settings.themeMode === 'light'
           ? candidate.settings.themeMode
           : 'light',
+      taxSettings: normalizeTaxSettings(candidate.settings.taxSettings),
     },
   };
 }
@@ -1283,8 +1679,113 @@ async function startServer(): Promise<void> {
   }
 
   const clients = new Set<AuthedSocket>();
+  const adminSseClients = new Set<Response>();
+  let latestPlatformSeq = 0;
+  let latestPlatformSig = '';
+  let latestPlatformUpdatedAt = '';
+  let latestPlatformBrandingUpdatedAt = '';
+  let latestPlatformStateCache: StoredPlatformState | null = null;
+  let latestAdminOverviewJson = '';
 
   const APP_BUILD_ID = `atelier-${Date.now().toString(36)}`;
+
+  function computePlatformSig(state: StoredPlatformState): string {
+    const cfg = state.config;
+    const compKey = [...state.companies]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(
+        (c) =>
+          `${c.id}|${c.name}|${c.status}|${c.planName}|${c.monthlyFeeRwf}|${c.currentPeriodEndsAt}|${c.trialEndsAt}|${c.updatedAt}|${c.notes || ''}`
+      )
+      .join(';');
+    const payKey = [...state.payments]
+      .sort((a, b) => a.id.localeCompare(b.id))
+      .map(
+        (p) =>
+          `${p.id}|${p.companyId}|${p.status}|${p.amountRwf}|${p.monthsCovered}|${p.referenceCode}|${p.submittedAt}|${p.verifiedAt || ''}`
+      )
+      .join(';');
+    const raw = `${cfg.updatedAt}|${cfg.systemName}|${cfg.monthlyPriceRwf}|${cfg.sixMonthPriceRwf}|${cfg.yearlyPriceRwf}|${cfg.trialDays}|${cfg.momoPaymentNumber}|${cfg.momoAccountName}::${compKey}::${payKey}`;
+    return crypto.createHash('sha1').update(raw).digest('hex').slice(0, 20);
+  }
+
+  function recordPlatformSnapshot(state: StoredPlatformState): { changed: boolean; overview: AdminOverviewPayload } {
+    const nextSig = computePlatformSig(state);
+    const changed = nextSig !== latestPlatformSig;
+    if (changed) {
+      latestPlatformSeq += 1;
+      latestPlatformSig = nextSig;
+      latestPlatformUpdatedAt = state.updatedAt || new Date().toISOString();
+    }
+    latestPlatformBrandingUpdatedAt = state.config.updatedAt || latestPlatformBrandingUpdatedAt;
+    latestPlatformStateCache = state;
+    const overview = buildAdminOverview(state);
+    latestAdminOverviewJson = JSON.stringify({
+      type: 'ADMIN_PLATFORM_UPDATED',
+      seq: latestPlatformSeq,
+      sig: latestPlatformSig,
+      overview,
+    });
+    return { changed, overview };
+  }
+
+  function pushAdminSseFrame(eventName: string, dataJson: string): void {
+    const frame = `event: ${eventName}\ndata: ${dataJson}\n\n`;
+    for (const res of adminSseClients) {
+      if (res.writableEnded || res.destroyed) {
+        adminSseClients.delete(res);
+        continue;
+      }
+      try {
+        res.write(frame);
+      } catch {
+        adminSseClients.delete(res);
+      }
+    }
+  }
+
+  function hasActiveAdminListener(): boolean {
+    if (adminSseClients.size > 0) return true;
+    for (const c of clients) {
+      if (c.isAdmin && c.ws.readyState === WebSocket.OPEN) return true;
+    }
+    return false;
+  }
+
+  async function syncCompanyNameToPlatform(companyId: string, rawName?: string): Promise<void> {
+    const nextName = typeof rawName === 'string' ? rawName.trim().slice(0, 80) : '';
+    if (!nextName) return;
+    const cachedMatch = latestPlatformStateCache?.companies.find((c) => c.id === companyId);
+    if (cachedMatch && cachedMatch.name.trim() === nextName) return;
+    try {
+      let didUpdate = false;
+      const { state } = await platformStore.mutate((current) => {
+        const idx = current.companies.findIndex((c) => c.id === companyId);
+        if (idx < 0) return { next: current, result: null };
+        if (current.companies[idx].name.trim() === nextName) {
+          return { next: current, result: current.companies[idx] };
+        }
+        didUpdate = true;
+        const nextCompanies = [...current.companies];
+        nextCompanies[idx] = {
+          ...current.companies[idx],
+          name: nextName,
+          updatedAt: new Date().toISOString(),
+        };
+        return {
+          next: { ...current, companies: nextCompanies },
+          result: nextCompanies[idx],
+        };
+      });
+      if (didUpdate) {
+        broadcastPlatformUpdate(state);
+      } else {
+        recordPlatformSnapshot(state);
+      }
+    } catch (err) {
+      console.error('Non-fatal platform company name sync error:', err);
+    }
+  }
 
   function buildAppBranding(state: StoredPlatformState) {
     const systemName = state.config.systemName || 'Atelier Business Manager';
@@ -1314,10 +1815,8 @@ async function startServer(): Promise<void> {
   }
 
   function broadcastPlatformUpdate(state: StoredPlatformState): void {
-    const adminMsg = JSON.stringify({
-      type: 'ADMIN_PLATFORM_UPDATED',
-      overview: buildAdminOverview(state),
-    });
+    recordPlatformSnapshot(state);
+    const adminMsg = latestAdminOverviewJson;
     const brandingMsg = JSON.stringify({
       type: 'APP_BRANDING_UPDATED',
       branding: buildAppBranding(state),
@@ -1339,6 +1838,7 @@ async function startServer(): Promise<void> {
         c.ws.send(brandingMsg);
       }
     }
+    pushAdminSseFrame('platform', adminMsg);
   }
 
   function broadcastState(
@@ -1449,9 +1949,43 @@ async function startServer(): Promise<void> {
     }
   }, 60_000);
 
+  // Keep Admin Console SSE streams alive across proxies & Cloud Run
+  const adminSseKeepalive = setInterval(() => {
+    for (const res of adminSseClients) {
+      if (res.writableEnded || res.destroyed) {
+        adminSseClients.delete(res);
+        continue;
+      }
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        adminSseClients.delete(res);
+      }
+    }
+  }, 15_000);
+
+  // Fast catch-up for active Admin Console viewers in case a Supabase change happened on another instance
+  let adminSupabaseSyncInFlight = false;
+  const adminSupabasePollInterval = setInterval(async () => {
+    if (!isSupabaseEnabled || adminSupabaseSyncInFlight || !hasActiveAdminListener()) return;
+    adminSupabaseSyncInFlight = true;
+    try {
+      const fresh = await platformStore.load();
+      if (computePlatformSig(fresh) !== latestPlatformSig) {
+        broadcastPlatformUpdate(fresh);
+      }
+    } catch {
+      // ignore transient Supabase read failure
+    } finally {
+      adminSupabaseSyncInFlight = false;
+    }
+  }, 4_000);
+
   wss.on('close', () => {
     clearInterval(heartbeatInterval);
     clearInterval(inflationBroadcastInterval);
+    clearInterval(adminSseKeepalive);
+    clearInterval(adminSupabasePollInterval);
   });
 
   httpServer.on('upgrade', (request, socket, head) => {
@@ -1504,6 +2038,10 @@ async function startServer(): Promise<void> {
                 version: meta.version,
                 updatedAt: meta.updatedAt,
                 stateHash: meta.stateHash,
+                appVersion: APP_BUILD_ID,
+                brandingUpdatedAt: latestPlatformBrandingUpdatedAt,
+                platformSeq: latestPlatformSeq,
+                platformSig: latestPlatformSig,
               })
             );
           }
@@ -1538,13 +2076,9 @@ async function startServer(): Promise<void> {
             clearTimeout(authTimeout);
             try {
               const pState = await platformStore.load();
+              recordPlatformSnapshot(pState);
               if (ws.readyState === WebSocket.OPEN) {
-                ws.send(
-                  JSON.stringify({
-                    type: 'ADMIN_PLATFORM_UPDATED',
-                    overview: buildAdminOverview(pState),
-                  })
-                );
+                ws.send(latestAdminOverviewJson);
                 ws.send(
                   JSON.stringify({
                     type: 'APP_BRANDING_UPDATED',
@@ -1622,6 +2156,12 @@ async function startServer(): Promise<void> {
                     subscription: buildCompanySubscriptionView(pState, claims.companyId),
                   })
                 );
+                ws.send(
+                  JSON.stringify({
+                    type: 'APP_BRANDING_UPDATED',
+                    branding: buildAppBranding(pState),
+                  })
+                );
               }
             } catch (syncErr) {
               console.error('Initial WS state sync failed:', syncErr);
@@ -1688,11 +2228,13 @@ async function startServer(): Promise<void> {
       platformRealtimeDebounce = setTimeout(async () => {
         try {
           const freshPlatform = await platformStore.load();
-          broadcastPlatformUpdate(freshPlatform);
+          if (computePlatformSig(freshPlatform) !== latestPlatformSig) {
+            broadcastPlatformUpdate(freshPlatform);
+          }
         } catch (err) {
           console.error('Supabase platform realtime refresh error:', err);
         }
-      }, 250);
+      }, 120);
     };
 
     let activeRealtimeChannel: ReturnType<SupabaseClient['channel']> | null = null;
@@ -1713,6 +2255,9 @@ async function startServer(): Promise<void> {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'purchases' }, handleRemoteDbChange)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'expenses' }, handleRemoteDbChange)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'stock_movements' }, handleRemoteDbChange)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'employees' }, handleRemoteDbChange)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'salary_payments' }, handleRemoteDbChange)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'tax_records' }, handleRemoteDbChange)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings' }, handleRemoteDbChange)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'platform_config' }, handleRemotePlatformChange)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'platform_companies' }, handleRemotePlatformChange)
@@ -1822,8 +2367,8 @@ async function startServer(): Promise<void> {
           passwordHash,
           hasPassword: true,
           phone,
-          planName: 'Monthly Standard',
-          monthlyFeeRwf: Number(current.config.monthlyPriceRwf || 10_000),
+          planName: '6 Months Plan',
+          monthlyFeeRwf: Number(current.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF),
           status: 'trial',
           trialStartedAt: nowIso,
           trialEndsAt: trialEndsIso,
@@ -2201,6 +2746,7 @@ async function startServer(): Promise<void> {
             tombstones: nextTombstones,
           });
           broadcastState(companyId, merged, sourceClientId, nextHash);
+          void syncCompanyNameToPlatform(companyId, merged.settings?.businessName);
           return {
             data: merged,
             companyId,
@@ -2230,7 +2776,11 @@ async function startServer(): Promise<void> {
       });
     } catch (err) {
       console.error('Failed to merge business state:', err);
-      res.status(500).json({ error: 'Could not merge shared business data.' });
+      const msg =
+        err instanceof Error && err.message.startsWith('Database schema update required:')
+          ? err.message
+          : 'Could not merge shared business data.';
+      res.status(500).json({ error: msg });
     }
   });
 
@@ -2257,6 +2807,7 @@ async function startServer(): Promise<void> {
           tombstones: {},
         });
         broadcastState(companyId, validated, sourceClientId, nextHash);
+        void syncCompanyNameToPlatform(companyId, validated.settings?.businessName);
         return {
           companyId,
           version: updatedMeta.version,
@@ -2275,7 +2826,11 @@ async function startServer(): Promise<void> {
       });
     } catch (err) {
       console.error('Failed to save business state:', err);
-      res.status(500).json({ error: 'Could not persist shared business data.' });
+      const msg =
+        err instanceof Error && err.message.startsWith('Database schema update required:')
+          ? err.message
+          : 'Could not persist shared business data.';
+      res.status(500).json({ error: msg });
     }
   });
 
@@ -2307,21 +2862,119 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.post('/api/platform/plan/select', requireAuth, async (req, res) => {
+    try {
+      const companyId = getReqCompanyId(req);
+      const monthsRaw = Number(req.body?.monthsCovered);
+      if (monthsRaw !== 6 && monthsRaw !== 12) {
+        res.status(400).json({ error: 'Select a valid plan: 6 Months or 1 Year.' });
+        return;
+      }
+      const monthsCovered = monthsRaw as 6 | 12;
+      const { state } = await platformStore.mutate((current) => {
+        const idx = current.companies.findIndex((c) => c.id === companyId);
+        if (idx < 0) {
+          throw Object.assign(new Error('Company not found.'), { statusCode: 404 });
+        }
+        const fee =
+          monthsCovered === 12
+            ? Number(current.config.yearlyPriceRwf || DEFAULT_YEARLY_PRICE_RWF)
+            : Number(current.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF);
+        const planName = monthsCovered === 12 ? '1 Year Plan' : '6 Months Plan';
+        const nextCompanies = [...current.companies];
+        nextCompanies[idx] = {
+          ...current.companies[idx],
+          planName,
+          monthlyFeeRwf: fee,
+          updatedAt: new Date().toISOString(),
+        };
+        return {
+          next: {
+            ...current,
+            companies: nextCompanies,
+          },
+          result: nextCompanies[idx],
+        };
+      });
+      broadcastPlatformUpdate(state);
+      res.json({
+        ok: true,
+        subscription: buildCompanySubscriptionView(state, companyId),
+      });
+    } catch (err) {
+      const code = (err as { statusCode?: number })?.statusCode || 500;
+      res.status(code).json({ error: err instanceof Error ? err.message : 'Could not update selected plan.' });
+    }
+  });
+
+  app.post('/api/platform/subscription/cancel', requireAuth, async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const companyId = getReqCompanyId(req);
+      const reason =
+        typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : '';
+      const nowIso = new Date().toISOString();
+      const { state } = await platformStore.mutate((current) => {
+        const idx = current.companies.findIndex((c) => c.id === companyId);
+        if (idx < 0) {
+          throw Object.assign(new Error('Company not found.'), { statusCode: 404 });
+        }
+        const existing = current.companies[idx];
+        const cancelNote = reason
+          ? `Cancelled by company on ${new Date(nowIso).toLocaleDateString()}: ${reason}`
+          : `Cancelled by company on ${new Date(nowIso).toLocaleDateString()}`;
+        const nextCompanies = [...current.companies];
+        nextCompanies[idx] = {
+          ...existing,
+          status: 'cancelled',
+          updatedAt: nowIso,
+          notes: cancelNote,
+        };
+        return {
+          next: {
+            ...current,
+            companies: nextCompanies,
+          },
+          result: nextCompanies[idx],
+        };
+      });
+      console.log(`Company "${companyId}" cancelled subscription — broadcasting to Admin Console`);
+      broadcastPlatformUpdate(state);
+      res.json({
+        ok: true,
+        subscription: buildCompanySubscriptionView(state, companyId),
+      });
+    } catch (err) {
+      const code = (err as { statusCode?: number })?.statusCode || 500;
+      res.status(code).json({
+        error: err instanceof Error ? err.message : 'Could not cancel subscription.',
+      });
+    }
+  });
+
   app.post('/api/platform/payments/submit', requireAuth, async (req, res) => {
     try {
       const companyId = getReqCompanyId(req);
-      const referenceCode =
+      const rawReference =
         typeof req.body?.referenceCode === 'string'
           ? req.body.referenceCode.trim().slice(0, 80)
           : '';
+      const referenceCode =
+        rawReference || `PAY-${Date.now().toString(36).toUpperCase()}`;
       const payerPhone =
         typeof req.body?.payerPhone === 'string'
           ? req.body.payerPhone.trim().slice(0, 32)
           : '';
       const notes =
         typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 240) : undefined;
-      const monthsRaw = Number(req.body?.monthsCovered ?? 1);
-      const monthsCovered = Number.isInteger(monthsRaw) && monthsRaw >= 1 && monthsRaw <= 24 ? monthsRaw : 1;
+      const monthsRaw = Number(req.body?.monthsCovered ?? 6);
+      if (monthsRaw !== 6 && monthsRaw !== 12) {
+        res.status(400).json({
+          error: 'Please select a valid subscription plan: 6 Months (100,000 RWF) or 1 Year (250,000 RWF).',
+        });
+        return;
+      }
+      const monthsCovered = monthsRaw;
       const rawMethod = typeof req.body?.method === 'string' ? req.body.method : 'MTN MoMo';
       const method: BillingPaymentMethod = (
         ['MTN MoMo', 'Airtel Money', 'Bank Transfer', 'Cash'].includes(rawMethod)
@@ -2329,20 +2982,15 @@ async function startServer(): Promise<void> {
           : 'MTN MoMo'
       ) as BillingPaymentMethod;
 
-      if (!referenceCode || referenceCode.length < 3) {
-        res.status(400).json({ error: 'Please enter a valid MoMo transaction reference ID.' });
-        return;
-      }
-
       const { state, result } = await platformStore.mutate((current) => {
         const company =
           current.companies.find((c) => c.id === companyId) ||
           current.companies.find((c) => c.id === current.activeCompanyId) ||
           current.companies[0];
-        const expectedAmount = Math.max(
-          current.config.monthlyPriceRwf,
-          Number(company.monthlyFeeRwf || current.config.monthlyPriceRwf) * monthsCovered
-        );
+        const expectedAmount =
+          monthsCovered === 12
+            ? Number(current.config.yearlyPriceRwf || DEFAULT_YEARLY_PRICE_RWF)
+            : Number(current.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF);
         const nowIso = new Date().toISOString();
         const payment: SubscriptionPayment = {
           id: generatePaymentId(),
@@ -2359,9 +3007,20 @@ async function startServer(): Promise<void> {
           verifiedAt: null,
           notes,
         };
+        const nextCompanies = current.companies.map((c) =>
+          c.id === company.id
+            ? {
+                ...c,
+                planName: monthsCovered === 12 ? '1 Year Plan' : '6 Months Plan',
+                monthlyFeeRwf: expectedAmount,
+                updatedAt: nowIso,
+              }
+            : c
+        );
         return {
           next: {
             ...current,
+            companies: nextCompanies,
             payments: [payment, ...current.payments],
           },
           result: payment,
@@ -2492,11 +3151,45 @@ async function startServer(): Promise<void> {
   });
 
   // ---------- Protected Admin Console Routes ----------
+  app.get('/api/admin/version', requireAdmin, (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      seq: latestPlatformSeq,
+      sig: latestPlatformSig,
+      updatedAt: latestPlatformUpdatedAt,
+      serverTime: new Date().toISOString(),
+    });
+  });
+
+  app.get('/api/admin/stream', requireAdmin, async (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    adminSseClients.add(res);
+    req.on('close', () => {
+      adminSseClients.delete(res);
+    });
+
+    try {
+      const pState = latestPlatformStateCache || (await platformStore.load());
+      recordPlatformSnapshot(pState);
+      if (!res.writableEnded && !res.destroyed) {
+        res.write(`event: platform\ndata: ${latestAdminOverviewJson}\n\n`);
+      }
+    } catch {
+      // ignore initial stream send failure; client retries
+    }
+  });
+
   app.get('/api/admin/overview', requireAdmin, async (_req, res) => {
     try {
       res.setHeader('Cache-Control', 'no-store');
       const pState = await platformStore.load();
-      res.json(buildAdminOverview(pState));
+      const { overview } = recordPlatformSnapshot(pState);
+      res.json(overview);
     } catch (err) {
       console.error('Admin overview failed:', err);
       res.status(500).json({ error: 'Could not load admin dashboard data.' });
@@ -2536,7 +3229,9 @@ async function startServer(): Promise<void> {
           : 10_000;
       const rawStatus = typeof req.body?.status === 'string' ? req.body.status : 'trial';
       const status: SubscriptionStatus = (
-        ['trial', 'active', 'expired', 'suspended'].includes(rawStatus) ? rawStatus : 'trial'
+        ['trial', 'active', 'expired', 'cancelled', 'suspended'].includes(rawStatus)
+          ? rawStatus
+          : 'trial'
       ) as SubscriptionStatus;
       const createdAtInput = typeof req.body?.createdAt === 'string' ? req.body.createdAt : '';
       const createdMs = createdAtInput && Number.isFinite(new Date(createdAtInput).getTime())
@@ -2649,6 +3344,16 @@ async function startServer(): Promise<void> {
             currentPeriodEndsAt: newEndIso,
             lastPaidAt: nowIso,
           };
+        } else if (action === 'cancel') {
+          const reason =
+            typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 200) : '';
+          nextCompany = {
+            ...nextCompany,
+            status: 'cancelled',
+            notes: reason
+              ? `Cancelled by admin on ${new Date(nowMs).toLocaleDateString()}: ${reason}`
+              : `Cancelled by admin on ${new Date(nowMs).toLocaleDateString()}`,
+          };
         } else if (action === 'suspend') {
           nextCompany = { ...nextCompany, status: 'suspended' };
         } else if (action === 'restore') {
@@ -2685,7 +3390,10 @@ async function startServer(): Promise<void> {
               nextCompany.monthlyFeeRwf = Math.round(fee);
             }
           }
-          if (typeof req.body?.status === 'string' && ['trial', 'active', 'expired', 'suspended'].includes(req.body.status)) {
+          if (
+            typeof req.body?.status === 'string' &&
+            ['trial', 'active', 'expired', 'cancelled', 'suspended'].includes(req.body.status)
+          ) {
             nextCompany.status = req.body.status as SubscriptionStatus;
           }
           if (typeof req.body?.currentPeriodEndsAt === 'string') {
@@ -2749,12 +3457,14 @@ async function startServer(): Promise<void> {
   app.post('/api/admin/payments', requireAdmin, async (req, res) => {
     try {
       const companyId = typeof req.body?.companyId === 'string' ? req.body.companyId.trim() : '';
-      const amountRaw = Number(req.body?.amountRwf ?? 10_000);
+      const monthsRaw = Number(req.body?.monthsCovered ?? 6);
+      const monthsCovered = Number.isInteger(monthsRaw) && monthsRaw >= 1 && monthsRaw <= 24 ? monthsRaw : 6;
+      const defaultPlanAmount =
+        monthsCovered === 12 ? DEFAULT_YEARLY_PRICE_RWF : DEFAULT_SIX_MONTH_PRICE_RWF;
+      const amountRaw = Number(req.body?.amountRwf ?? defaultPlanAmount);
       const amountRwf = Number.isFinite(amountRaw) && amountRaw > 0 && amountRaw <= 50_000_000
         ? Math.round(amountRaw)
         : 0;
-      const monthsRaw = Number(req.body?.monthsCovered ?? 1);
-      const monthsCovered = Number.isInteger(monthsRaw) && monthsRaw >= 1 && monthsRaw <= 24 ? monthsRaw : 1;
       const rawMethod = typeof req.body?.method === 'string' ? req.body.method : 'MTN MoMo';
       const method: BillingPaymentMethod = (
         ['MTN MoMo', 'Airtel Money', 'Bank Transfer', 'Cash'].includes(rawMethod)
@@ -2814,6 +3524,13 @@ async function startServer(): Promise<void> {
         nextCompanies[idx] = {
           ...company,
           status: 'active',
+          planName:
+            monthsCovered === 12
+              ? '1 Year Plan'
+              : monthsCovered === 6
+              ? '6 Months Plan'
+              : `${monthsCovered} Months Plan`,
+          monthlyFeeRwf: amountRwf,
           currentPeriodEndsAt: nextEndIso,
           lastPaidAt: paidIso,
           updatedAt: nowIso,
@@ -2878,6 +3595,13 @@ async function startServer(): Promise<void> {
             nextCompanies[compIdx] = {
               ...comp,
               status: 'active',
+              planName:
+                payment.monthsCovered === 12
+                  ? '1 Year Plan'
+                  : payment.monthsCovered === 6
+                  ? '6 Months Plan'
+                  : `${payment.monthsCovered} Months Plan`,
+              monthlyFeeRwf: payment.amountRwf,
               currentPeriodEndsAt: nextEndIso,
               lastPaidAt: nowIso,
               updatedAt: nowIso,
@@ -2903,6 +3627,181 @@ async function startServer(): Promise<void> {
     }
   });
 
+  app.patch('/api/admin/payments/:id', requireAdmin, async (req, res) => {
+    try {
+      const paymentId = String(req.params.id || '').trim();
+      if (!paymentId) {
+        res.status(400).json({ error: 'Payment ID is required.' });
+        return;
+      }
+
+      const { state, result } = await platformStore.mutate((current) => {
+        const payIdx = current.payments.findIndex((p) => p.id === paymentId);
+        if (payIdx < 0) {
+          throw Object.assign(new Error('Payment record not found.'), { statusCode: 404 });
+        }
+        const existing = current.payments[payIdx];
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+
+        let amountRwf = existing.amountRwf;
+        if (req.body?.amountRwf !== undefined) {
+          const parsed = Number(req.body.amountRwf);
+          if (!Number.isFinite(parsed) || parsed <= 0 || parsed > 50_000_000) {
+            throw Object.assign(new Error('Enter a valid positive payment amount.'), { statusCode: 400 });
+          }
+          amountRwf = Math.round(parsed);
+        }
+
+        let monthsCovered = existing.monthsCovered;
+        if (req.body?.monthsCovered !== undefined) {
+          const parsedMonths = Number(req.body.monthsCovered);
+          if (!Number.isInteger(parsedMonths) || parsedMonths < 1 || parsedMonths > 24) {
+            throw Object.assign(new Error('Plan duration must be between 1 and 24 months.'), { statusCode: 400 });
+          }
+          monthsCovered = parsedMonths;
+        }
+
+        const rawMethod = typeof req.body?.method === 'string' ? req.body.method : existing.method;
+        const method: BillingPaymentMethod = (
+          ['MTN MoMo', 'Airtel Money', 'Bank Transfer', 'Cash'].includes(rawMethod)
+            ? rawMethod
+            : existing.method
+        ) as BillingPaymentMethod;
+
+        const referenceCode =
+          typeof req.body?.referenceCode === 'string' && req.body.referenceCode.trim()
+            ? req.body.referenceCode.trim().slice(0, 80)
+            : existing.referenceCode;
+
+        const payerPhone =
+          typeof req.body?.payerPhone === 'string'
+            ? req.body.payerPhone.trim().slice(0, 32)
+            : existing.payerPhone;
+
+        const notes =
+          typeof req.body?.notes === 'string'
+            ? req.body.notes.trim().slice(0, 240) || undefined
+            : existing.notes;
+
+        const rawStatus = req.body?.status;
+        const status: SubscriptionPayment['status'] =
+          rawStatus === 'pending' || rawStatus === 'verified' || rawStatus === 'rejected'
+            ? rawStatus
+            : existing.status;
+
+        const submittedAt =
+          typeof req.body?.submittedAt === 'string' &&
+          Number.isFinite(new Date(req.body.submittedAt).getTime())
+            ? new Date(req.body.submittedAt).toISOString()
+            : existing.submittedAt;
+
+        const updatedPayment: SubscriptionPayment = {
+          ...existing,
+          amountRwf,
+          monthsCovered,
+          method,
+          referenceCode,
+          payerPhone,
+          notes,
+          status,
+          submittedAt,
+          verifiedAt:
+            status === 'verified'
+              ? existing.verifiedAt || nowIso
+              : status === 'pending'
+              ? null
+              : nowIso,
+          verifiedBy: status === 'pending' ? undefined : 'Admin',
+        };
+
+        const nextPayments = [...current.payments];
+        nextPayments[payIdx] = updatedPayment;
+
+        let nextCompanies = current.companies;
+        const compIdx = current.companies.findIndex((c) => c.id === existing.companyId);
+        if (compIdx >= 0 && status !== 'rejected') {
+          const comp = current.companies[compIdx];
+          const updatedPlanName =
+            monthsCovered === 12
+              ? '1 Year Plan'
+              : monthsCovered === 6
+              ? '6 Months Plan'
+              : `${monthsCovered} Months Plan`;
+          nextCompanies = [...current.companies];
+          if (status === 'verified' && existing.status !== 'verified') {
+            const curEndMs = new Date(comp.currentPeriodEndsAt || comp.trialEndsAt).getTime();
+            const baseMs = Number.isFinite(curEndMs) && curEndMs > nowMs ? curEndMs : nowMs;
+            const nextEndIso = new Date(
+              baseMs + monthsCovered * 30 * 24 * 60 * 60 * 1000
+            ).toISOString();
+            nextCompanies[compIdx] = {
+              ...comp,
+              status: 'active',
+              planName: updatedPlanName,
+              monthlyFeeRwf: amountRwf,
+              currentPeriodEndsAt: nextEndIso,
+              lastPaidAt: nowIso,
+              updatedAt: nowIso,
+            };
+          } else {
+            nextCompanies[compIdx] = {
+              ...comp,
+              planName: updatedPlanName,
+              monthlyFeeRwf: amountRwf,
+              updatedAt: nowIso,
+            };
+          }
+        }
+
+        return {
+          next: {
+            ...current,
+            companies: nextCompanies,
+            payments: nextPayments,
+          },
+          result: updatedPayment,
+        };
+      });
+
+      broadcastPlatformUpdate(state);
+      res.json({ ok: true, payment: result, overview: buildAdminOverview(state) });
+    } catch (err) {
+      const code = (err as { statusCode?: number })?.statusCode || 500;
+      res.status(code).json({ error: err instanceof Error ? err.message : 'Could not update payment.' });
+    }
+  });
+
+  app.delete('/api/admin/payments/:id', requireAdmin, async (req, res) => {
+    try {
+      const paymentId = String(req.params.id || '').trim();
+      if (!paymentId) {
+        res.status(400).json({ error: 'Payment ID is required.' });
+        return;
+      }
+
+      const { state } = await platformStore.mutate((current) => {
+        const exists = current.payments.some((p) => p.id === paymentId);
+        if (!exists) {
+          throw Object.assign(new Error('Payment record not found.'), { statusCode: 404 });
+        }
+        return {
+          next: {
+            ...current,
+            payments: current.payments.filter((p) => p.id !== paymentId),
+          },
+          result: true,
+        };
+      });
+
+      broadcastPlatformUpdate(state);
+      res.json({ ok: true, overview: buildAdminOverview(state) });
+    } catch (err) {
+      const code = (err as { statusCode?: number })?.statusCode || 500;
+      res.status(code).json({ error: err instanceof Error ? err.message : 'Could not delete payment.' });
+    }
+  });
+
   app.patch('/api/admin/config', requireAdmin, async (req, res) => {
     try {
       const { state, result } = await platformStore.mutate((current) => {
@@ -2914,6 +3813,18 @@ async function startServer(): Promise<void> {
           const price = Number(req.body.monthlyPriceRwf);
           if (Number.isFinite(price) && price >= 0 && price <= 10_000_000) {
             nextConfig.monthlyPriceRwf = Math.round(price);
+          }
+        }
+        if (req.body?.sixMonthPriceRwf !== undefined) {
+          const price = Number(req.body.sixMonthPriceRwf);
+          if (Number.isFinite(price) && price > 0 && price <= 50_000_000) {
+            nextConfig.sixMonthPriceRwf = Math.round(price);
+          }
+        }
+        if (req.body?.yearlyPriceRwf !== undefined) {
+          const price = Number(req.body.yearlyPriceRwf);
+          if (Number.isFinite(price) && price > 0 && price <= 50_000_000) {
+            nextConfig.yearlyPriceRwf = Math.round(price);
           }
         }
         if (req.body?.trialDays !== undefined) {
@@ -2954,6 +3865,22 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Admin: return the exact idempotent SQL migration script for Supabase SQL Editor
+  app.get('/api/admin/db-migration-sql', requireAdmin, (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const schemaPath = path.resolve(__dirname, 'supabase', 'schema.sql');
+      if (!fs.existsSync(schemaPath)) {
+        res.status(404).json({ error: 'Schema file not found on server.' });
+        return;
+      }
+      const sql = fs.readFileSync(schemaPath, 'utf-8');
+      res.json({ sql });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Could not load schema SQL.' });
+    }
+  });
+
   // Admin: push all local mirror platform & company data to Supabase and return verified counts
   app.post('/api/admin/db-sync', requireAdmin, async (_req, res) => {
     if (!supabase) {
@@ -2991,6 +3918,121 @@ async function startServer(): Promise<void> {
     } catch {
       res.status(500).json({ configured: isSupabaseEnabled, allReady: false, tables: [] });
     }
+  });
+
+  // Dynamic Web App Manifest so installed PWAs always reflect latest platform branding across devices
+  app.get('/manifest.webmanifest', async (_req, res) => {
+    let systemName = 'Atelier Business Manager';
+    let shortName = 'Atelier';
+    let themeColor = '#090909';
+    let backgroundColor = '#070B0D';
+    try {
+      const state = await platformStore.load();
+      const branding = buildAppBranding(state);
+      systemName = branding.systemName;
+      shortName = branding.shortName;
+      themeColor = branding.themeColor;
+      backgroundColor = branding.backgroundColor;
+    } catch {
+      // fallback to defaults
+    }
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      id: '/',
+      name: systemName,
+      short_name: shortName,
+      description: `${systemName} for daily sales, inventory, operating expenses, payroll, taxes, subscriptions, and monthly income statements in RWF.`,
+      theme_color: themeColor,
+      background_color: backgroundColor,
+      display: 'standalone',
+      start_url: '/',
+      scope: '/',
+      icons: [
+        {
+          src: '/atelier-icon-192.png',
+          sizes: '192x192',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: '/atelier-icon-512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: '/atelier-maskable-512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
+      ],
+    });
+  });
+
+  // Dynamic Web App Manifest for the separate installable Admin Console app
+  app.get('/admin-manifest.webmanifest', async (_req, res) => {
+    let systemName = 'Atelier Business Manager';
+    let themeColor = '#090909';
+    let backgroundColor = '#070B0D';
+    try {
+      const state = await platformStore.load();
+      const branding = buildAppBranding(state);
+      systemName = branding.systemName;
+      themeColor = branding.themeColor;
+      backgroundColor = branding.backgroundColor;
+    } catch {
+      // fallback to defaults
+    }
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.json({
+      id: '/admin',
+      name: `${systemName} Admin Console`,
+      short_name: 'Admin',
+      description: `Standalone Admin Console for ${systemName} — manage companies, plans, payments, database sync, and branding.`,
+      theme_color: themeColor,
+      background_color: backgroundColor,
+      display: 'standalone',
+      start_url: '/admin',
+      scope: '/admin',
+      icons: [
+        {
+          src: '/atelier-icon-192.png',
+          sizes: '192x192',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: '/atelier-icon-512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'any',
+        },
+        {
+          src: '/atelier-maskable-512.png',
+          sizes: '512x512',
+          type: 'image/png',
+          purpose: 'maskable',
+        },
+      ],
+    });
+  });
+
+  // Dedicated service worker script scoped to /admin so Admin Console is independently installable
+  app.get('/admin-sw.js', (_req, res) => {
+    const swPath = path.resolve(__dirname, 'public', 'admin-sw.js');
+    const distSwPath = path.resolve(__dirname, 'dist', 'admin-sw.js');
+    const targetPath = fs.existsSync(swPath) ? swPath : distSwPath;
+    if (!fs.existsSync(targetPath)) {
+      res.status(404).send('// admin-sw.js not found');
+      return;
+    }
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Service-Worker-Allowed', '/admin');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.sendFile(targetPath);
   });
 
   // Public branding & build version endpoint so installed PWAs detect updates & rebranding immediately
@@ -3133,6 +4175,18 @@ export class ErrorOverlay extends BaseElement {}
       },
       appType: 'spa',
     });
+    app.get(['/admin', '/admin/*'], async (req, res, next) => {
+      try {
+        const templatePath = path.resolve(__dirname, 'admin.html');
+        const rawHtml = fs.readFileSync(templatePath, 'utf-8');
+        const html = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+        res.send(html);
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
@@ -3142,17 +4196,23 @@ export class ErrorOverlay extends BaseElement {}
           const base = path.basename(filePath);
           if (
             base === 'index.html' ||
+            base === 'admin.html' ||
             base === 'sw.js' ||
             base === 'registerSW.js' ||
             base === 'manifest.webmanifest' ||
+            base === 'admin-manifest.webmanifest' ||
             base === 'favicon.ico' ||
             base.startsWith('atelier-')
           ) {
-            res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
           }
         },
       })
     );
+    app.get(['/admin', '/admin/*'], (_req, res) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+      res.sendFile(path.resolve(distDir, 'admin.html'));
+    });
     app.get('*', (_req, res) => {
       res.setHeader('Cache-Control', 'no-cache, must-revalidate');
       res.sendFile(path.resolve(distDir, 'index.html'));

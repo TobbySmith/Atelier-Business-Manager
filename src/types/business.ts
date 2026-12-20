@@ -5,11 +5,12 @@ export type NavSection =
   | 'purchases'
   | 'inventory'
   | 'expenses'
+  | 'employees'
+  | 'taxes'
   | 'transactions'
   | 'reports'
   | 'income-statement'
-  | 'settings'
-  | 'admin';
+  | 'settings';
 
 export type PaymentMethod = 'Cash' | 'Mobile Money' | 'Bank' | 'Credit';
 
@@ -98,6 +99,82 @@ export interface StockMovement {
   notes?: string;
 }
 
+export type EmployeeStatus = 'active' | 'inactive';
+
+export type SalaryPaymentStatus = 'paid' | 'pending' | 'partial';
+
+export interface Employee {
+  id: string;
+  fullName: string;
+  role: string;
+  department: string;
+  phone: string;
+  email?: string;
+  monthlySalary: number;
+  paymentMethod: PaymentMethod;
+  startDate: string; // ISO string
+  status: EmployeeStatus;
+  notes?: string;
+}
+
+export interface SalaryPayment {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  role: string;
+  payPeriod: string; // YYYY-MM
+  amount: number;
+  bonus?: number;
+  deductions?: number;
+  netAmount: number;
+  paymentDate: string; // ISO string
+  paymentMethod: PaymentMethod;
+  status: SalaryPaymentStatus;
+  reference?: string;
+  expenseId?: string;
+  notes?: string;
+}
+
+export type TaxType =
+  | 'VAT'
+  | 'Turnover Tax'
+  | 'Income Tax'
+  | 'PAYE'
+  | 'Withholding Tax'
+  | 'RSSB'
+  | 'Local Levy'
+  | 'Other';
+
+export type TaxStatus = 'pending' | 'filed' | 'paid' | 'overdue';
+
+export type TaxFilingFrequency = 'Monthly' | 'Quarterly' | 'Annually';
+
+export interface TaxSettings {
+  tinNumber: string;
+  vatRegistered: boolean;
+  vatRatePct: number;
+  turnoverTaxRatePct: number;
+  filingFrequency: TaxFilingFrequency;
+}
+
+export interface TaxRecord {
+  id: string;
+  taxType: TaxType;
+  title: string;
+  period: string; // e.g. YYYY-MM or YYYY-Q4
+  ratePct: number;
+  taxableBase: number;
+  amount: number;
+  amountPaid: number;
+  dueDate: string; // ISO string
+  paidDate?: string; // ISO string
+  status: TaxStatus;
+  paymentMethod?: PaymentMethod;
+  reference?: string;
+  expenseId?: string;
+  notes?: string;
+}
+
 export interface BusinessSettings {
   businessName: string;
   logoDataUrl: string | null;
@@ -105,6 +182,7 @@ export interface BusinessSettings {
   dateFormat: DateFormatOption;
   showRwandaInflation?: boolean;
   themeMode?: 'light' | 'dark';
+  taxSettings?: TaxSettings;
 }
 
 export interface BusinessData {
@@ -113,6 +191,9 @@ export interface BusinessData {
   purchases: Purchase[];
   expenses: Expense[];
   stockMovements: StockMovement[];
+  employees?: Employee[];
+  salaryPayments?: SalaryPayment[];
+  taxRecords?: TaxRecord[];
   settings: BusinessSettings;
 }
 

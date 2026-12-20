@@ -5,9 +5,15 @@ import { SYSTEM_LOGO_URL } from '../utils/storage';
 
 interface PWAInstallButtonProps {
   variant?: 'sidebar' | 'header' | 'card';
+  appName?: string;
+  label?: string;
 }
 
-export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'header' }) => {
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
+  variant = 'header',
+  appName = 'Atelier Business Manager',
+  label = 'Install App',
+}) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [guideOpen, setGuideOpen] = useState(false);
 
@@ -36,7 +42,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
     <>
       <button type="button" onClick={handleClick} className={buttonClasses}>
         <MonitorDown className="h-3.5 w-3.5 shrink-0" />
-        <span>Install App</span>
+        <span>{label}</span>
       </button>
 
       {guideOpen && (
@@ -51,13 +57,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
               <div className="flex items-center gap-3">
                 <img
                   src={SYSTEM_LOGO_URL}
-                  alt="Atelier Business Manager"
+                  alt={appName}
                   referrerPolicy="no-referrer"
                   className="h-10 w-10 rounded-xl border border-[#D4AF37]/60 object-contain p-0.5 bg-[#090909]"
                 />
                 <div>
                   <h3 id="install-guide-title" className="text-base font-bold text-[#090909] dark:text-[#FFFFFF]">
-                    Install Atelier Business Manager
+                    Install {appName}
                   </h3>
                   <p className="text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
                     Run as a standalone computer or mobile app
@@ -88,14 +94,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ variant = 'h
                 <ol className="list-decimal space-y-2 pl-5">
                   {isInIframe && (
                     <li>
-                      Open the app in its own browser tab first (browsers only show the desktop install prompt outside embedded preview frames).
+                      Open this link in its own browser tab first (embedded preview frames hide the browser install icon).
                     </li>
                   )}
                   <li>
-                    In <strong>Google Chrome</strong> or <strong>Microsoft Edge</strong> on your computer, click the <strong>Install icon</strong> in the right side of the address bar, or open the browser menu and select <strong>Cast, save, and share → Install Atelier Business Manager</strong>.
+                    In <strong>Google Chrome</strong> or <strong>Microsoft Edge</strong>, wait a second for the page to finish loading, then click the <strong>Install icon</strong> in the right side of the address bar — or open the browser menu (⋮) and choose <strong>Cast, save, and share → Install {appName}</strong> (or <strong>Add to Home screen</strong> on Android).
                   </li>
                   <li>
-                    Once installed, it launches in its own desktop window and works offline using your saved LocalStorage data.
+                    If you don&apos;t see the Install option yet, refresh the page once in Chrome/Edge — browsers sometimes enable the prompt after the first full visit.
+                  </li>
+                  <li>
+                    If you already installed it on this computer or phone, check your desktop apps or home screen to open <strong>{appName}</strong> directly.
                   </li>
                 </ol>
               )}

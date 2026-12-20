@@ -2,12 +2,15 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import {
   BusinessData,
   BusinessSettings,
+  Employee,
   Expense,
   NavSection,
   Product,
   Purchase,
+  SalaryPayment,
   Sale,
   StockMovement,
+  TaxRecord,
 } from '../types/business';
 import type { RwandaInflationPayload } from '../types/inflation';
 import type {
@@ -135,8 +138,10 @@ interface BusinessContextValue {
   billingModalOpen: boolean;
   setBillingModalOpen: (open: boolean) => void;
   refreshSubscription: () => Promise<void>;
+  selectSubscriptionPlan: (monthsCovered: 6 | 12) => Promise<void>;
+  cancelSubscription: (reason?: string) => Promise<ActionResult>;
   submitSubscriptionPayment: (input: {
-    referenceCode: string;
+    referenceCode?: string;
     payerPhone: string;
     monthsCovered: number;
     method: BillingPaymentMethod;
@@ -174,7 +179,7 @@ interface BusinessContextValue {
   adminUpdateCompany: (
     companyId: string,
     payload: {
-      action?: 'expire' | 'extend_30d' | 'activate_30d' | 'suspend' | 'restore';
+      action?: 'expire' | 'extend_30d' | 'activate_30d' | 'cancel' | 'suspend' | 'restore';
       name?: string;
       ownerEmail?: string;
       loginEmail?: string;
@@ -197,11 +202,26 @@ interface BusinessContextValue {
     notes?: string;
   }) => Promise<ActionResult>;
   adminReviewPayment: (paymentId: string, decision: 'verified' | 'rejected') => Promise<ActionResult>;
+  adminUpdatePayment: (
+    paymentId: string,
+    payload: {
+      amountRwf?: number;
+      monthsCovered?: number;
+      method?: BillingPaymentMethod;
+      referenceCode?: string;
+      payerPhone?: string;
+      status?: 'pending' | 'verified' | 'rejected';
+      submittedAt?: string;
+      notes?: string;
+    }
+  ) => Promise<ActionResult>;
+  adminDeletePayment: (paymentId: string) => Promise<ActionResult>;
   adminUpdateConfig: (updates: Partial<PlatformConfig>) => Promise<ActionResult>;
   adminDbStatus: SupabaseDbStatus | null;
   adminDbLoading: boolean;
   refreshAdminDbStatus: (runWriteProbe?: boolean) => Promise<void>;
   adminSyncDatabaseNow: () => Promise<ActionResult>;
+  adminFetchMigrationSql: () => Promise<string | null>;
 
   // Products
   addProduct: (input: Omit<Product, 'id' | 'dateAdded'> & { dateAdded?: string }) => ActionResult & { product?: Product };
@@ -258,6 +278,42 @@ interface BusinessContextValue {
   recordExpense: (input: Omit<Expense, 'id'>) => ActionResult;
   updateExpense: (id: string, updates: Omit<Expense, 'id'>) => ActionResult;
   deleteExpense: (id: string) => ActionResult;
+
+  // Employees & Salaries
+  addEmployee: (input: Omit<Employee, 'id'>) => ActionResult & { employee?: Employee };
+  updateEmployee: (id: string, updates: Partial<Omit<Employee, 'id'>>) => ActionResult;
+  deleteEmployee: (id: string) => ActionResult;
+  recordSalaryPayment: (
+    input: Omit<SalaryPayment, 'id' | 'employeeName' | 'role' | 'netAmount' | 'expenseId'>,
+    alsoRecordExpense?: boolean
+  ) => ActionResult;
+  updateSalaryPayment: (
+    id: string,
+    updates: Partial<Omit<SalaryPayment, 'id' | 'employeeId' | 'employeeName' | 'role' | 'expenseId'>>
+  ) => ActionResult;
+  deleteSalaryPayment: (id: string, removeLinkedExpense?: boolean) => ActionResult;
+
+  // Tax Management
+  addTaxRecord: (
+    input: Omit<TaxRecord, 'id' | 'expenseId'>,
+    alsoRecordExpense?: boolean
+  ) => ActionResult & { record?: TaxRecord };
+  updateTaxRecord: (
+    id: string,
+    updates: Partial<Omit<TaxRecord, 'id' | 'expenseId'>>
+  ) => ActionResult;
+  markTaxPaid: (
+    id: string,
+    payment: {
+      amountPaid?: number;
+      paidDate?: string;
+      paymentMethod: TaxRecord['paymentMethod'];
+      reference?: string;
+      notes?: string;
+    },
+    alsoRecordExpense?: boolean
+  ) => ActionResult;
+  deleteTaxRecord: (id: string, removeLinkedExpense?: boolean) => ActionResult;
 
   // Settings & Backup
   themeMode: 'light' | 'dark';
@@ -415,11 +471,14 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   });
   const initialAppVersionRef = useRef<string | null>(null);
   const brandingChannelRef = useRef<BroadcastChannel | null>(null);
+  const platformChannelRef = useRef<BroadcastChannel | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminOverview, setAdminOverview] = useState<AdminOverviewPayload | null>(null);
   const [adminLoading, setAdminLoading] = useState<boolean>(false);
   const adminTokenRef = useRef<string | null>(null);
   adminTokenRef.current = adminToken;
+  const lastAdminPollAtRef = useRef<number>(0);
+  const lastAdminSigRef = useRef<string>('');
 
   const triggerServiceWorkerUpdateIfNew = useCallback((serverVersion?: string | null) => {
     if (!serverVersion) return;
@@ -430,9 +489,14 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (initialAppVersionRef.current !== serverVersion) {
       initialAppVersionRef.current = serverVersion;
       if ('serviceWorker' in navigator) {
-        void navigator.serviceWorker.getRegistration().then((reg) => {
-          void reg?.update();
-        });
+        void navigator.serviceWorker
+          .getRegistration()
+          .then((reg) => {
+            if (reg && !reg.installing) {
+              return reg.update().catch(() => {});
+            }
+          })
+          .catch(() => {});
       }
     }
   }, []);
@@ -465,6 +529,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updatedAt: next.updatedAt || new Date().toISOString(),
       };
       setAppBranding(resolved);
+      brandingUpdatedAtRef.current = resolved.updatedAt;
       if (typeof document !== 'undefined') {
         document.title = resolved.systemName;
         const setMeta = (selector: string, content: string) => {
@@ -547,6 +612,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const lastPongAtRef = useRef<number>(Date.now());
   const sessionPinRef = useRef<string | null>(null);
   const reconnectingSessionRef = useRef<boolean>(false);
+  const brandingUpdatedAtRef = useRef<string>('');
 
   const showToast = useCallback((text: string, tone: 'gold' | 'neutral' = 'gold') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -880,9 +946,70 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, []);
 
+  const selectSubscriptionPlan = useCallback(async (monthsCovered: 6 | 12) => {
+    const token = authTokenRef.current;
+    if (!token) return;
+    try {
+      const res = await fetch('/api/platform/plan/select', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ monthsCovered }),
+      });
+      if (!res.ok) return;
+      const body = (await res.json()) as { subscription?: CompanySubscriptionView };
+      if (body.subscription) {
+        setSubscription(body.subscription);
+      }
+      platformChannelRef.current?.postMessage({ type: 'PLATFORM_CHANGED', at: Date.now() });
+    } catch {
+      // ignore offline toggle; plan will sync on payment submit
+    }
+  }, []);
+
+  const cancelSubscription = useCallback(
+    async (reason?: string): Promise<ActionResult> => {
+      const token = authTokenRef.current;
+      if (!token) {
+        return { ok: false, error: 'Unlock workspace while online to cancel your subscription.' };
+      }
+      try {
+        const res = await fetch('/api/platform/subscription/cancel', {
+          method: 'POST',
+          cache: 'no-store',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ reason: reason?.trim() || '' }),
+        });
+        const body = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          subscription?: CompanySubscriptionView;
+        };
+        if (!res.ok) {
+          return { ok: false, error: body.error || 'Could not cancel subscription.' };
+        }
+        if (body.subscription) {
+          setSubscription(body.subscription);
+        }
+        platformChannelRef.current?.postMessage({ type: 'PLATFORM_CHANGED', at: Date.now() });
+        showToast('Subscription cancelled — synced to Admin Console');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Network error while cancelling subscription.' };
+      }
+    },
+    [showToast]
+  );
+
   const submitSubscriptionPayment = useCallback(
     async (input: {
-      referenceCode: string;
+      referenceCode?: string;
       payerPhone: string;
       monthsCovered: number;
       method: BillingPaymentMethod;
@@ -913,7 +1040,8 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (body.subscription) {
           setSubscription(body.subscription);
         }
-        showToast('MoMo payment reference submitted — awaiting admin verification');
+        platformChannelRef.current?.postMessage({ type: 'PLATFORM_CHANGED', at: Date.now() });
+        showToast('Payment confirmation submitted — awaiting admin verification');
         return { ok: true };
       } catch {
         return { ok: false, error: 'Network error while submitting payment.' };
@@ -969,11 +1097,49 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (res.ok) {
         const payload = (await res.json()) as AdminOverviewPayload;
         setAdminOverview(payload);
+        lastAdminPollAtRef.current = Date.now();
       }
     } catch {
       // ignore
     } finally {
       setAdminLoading(false);
+    }
+  }, []);
+
+  const refreshAdminOverviewSilent = useCallback(async () => {
+    const aToken = adminTokenRef.current;
+    if (!aToken) return;
+    try {
+      const headers: Record<string, string> = {
+        'x-admin-token': aToken,
+      };
+      if (authTokenRef.current) {
+        headers.Authorization = `Bearer ${authTokenRef.current}`;
+      }
+      const res = await fetch('/api/admin/overview', {
+        cache: 'no-store',
+        headers,
+      });
+      if (res.status === 403) {
+        setAdminToken(null);
+        setAdminOverview(null);
+        return;
+      }
+      if (res.ok) {
+        const payload = (await res.json()) as AdminOverviewPayload;
+        const sig = `${payload.state.config.updatedAt}|${payload.state.companies
+          .map((c) => `${c.id}:${c.name}:${c.status}:${c.planName}:${c.monthlyFeeRwf}:${c.updatedAt}:${c.notes || ''}`)
+          .join(';')}|${payload.state.payments
+          .map((p) => `${p.id}:${p.status}:${p.amountRwf}:${p.monthsCovered}:${p.verifiedAt || p.submittedAt}`)
+          .join(';')}`;
+        if (sig !== lastAdminSigRef.current) {
+          lastAdminSigRef.current = sig;
+          setAdminOverview(payload);
+        }
+        lastAdminPollAtRef.current = Date.now();
+      }
+    } catch {
+      // ignore transient network failure
     }
   }, []);
 
@@ -1139,7 +1305,9 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
         if (body.overview) {
           setAdminOverview(body.overview);
+          lastAdminPollAtRef.current = Date.now();
         }
+        platformChannelRef.current?.postMessage({ type: 'PLATFORM_CHANGED', at: Date.now() });
         if (successMsg) showToast(successMsg);
         return { ok: true };
       } catch {
@@ -1169,7 +1337,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     (
       companyId: string,
       payload: {
-        action?: 'expire' | 'extend_30d' | 'activate_30d' | 'suspend' | 'restore';
+        action?: 'expire' | 'extend_30d' | 'activate_30d' | 'cancel' | 'suspend' | 'restore';
         name?: string;
         ownerEmail?: string;
         loginEmail?: string;
@@ -1183,6 +1351,8 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const label =
         payload.action === 'expire'
           ? 'Subscription marked expired — payment pop-up triggered live'
+          : payload.action === 'cancel'
+          ? 'Subscription cancelled — moved to Cancelled tab'
           : payload.action === 'extend_30d'
           ? 'Extended access by 30 days'
           : payload.action === 'activate_30d'
@@ -1226,6 +1396,40 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         decision === 'verified'
           ? 'Payment verified — subscription activated in real time'
           : 'Payment marked rejected'
+      ),
+    [callAdminApi]
+  );
+
+  const adminUpdatePayment = useCallback(
+    (
+      paymentId: string,
+      payload: {
+        amountRwf?: number;
+        monthsCovered?: number;
+        method?: BillingPaymentMethod;
+        referenceCode?: string;
+        payerPhone?: string;
+        status?: 'pending' | 'verified' | 'rejected';
+        submittedAt?: string;
+        notes?: string;
+      }
+    ) =>
+      callAdminApi(
+        `/api/admin/payments/${encodeURIComponent(paymentId)}`,
+        'PATCH',
+        payload,
+        'Payment updated in real time'
+      ),
+    [callAdminApi]
+  );
+
+  const adminDeletePayment = useCallback(
+    (paymentId: string) =>
+      callAdminApi(
+        `/api/admin/payments/${encodeURIComponent(paymentId)}`,
+        'DELETE',
+        undefined,
+        'Payment record deleted'
       ),
     [callAdminApi]
   );
@@ -1295,11 +1499,186 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [showToast]);
 
+  const adminFetchMigrationSql = useCallback(async (): Promise<string | null> => {
+    const aToken = adminTokenRef.current;
+    if (!aToken) return null;
+    try {
+      const headers: Record<string, string> = { 'x-admin-token': aToken };
+      if (authTokenRef.current) headers.Authorization = `Bearer ${authTokenRef.current}`;
+      const res = await fetch('/api/admin/db-migration-sql', {
+        cache: 'no-store',
+        headers,
+      });
+      if (!res.ok) return null;
+      const body = (await res.json()) as { sql?: string };
+      return typeof body.sql === 'string' ? body.sql : null;
+    } catch {
+      return null;
+    }
+  }, []);
+
   useEffect(() => {
     if (!authToken) return;
     void refreshSubscription();
     void refreshAdminAuthStatus();
   }, [authToken, refreshSubscription, refreshAdminAuthStatus]);
+
+  useEffect(() => {
+    if (billingModalOpen && authTokenRef.current) {
+      void refreshSubscription();
+    }
+  }, [billingModalOpen, refreshSubscription]);
+
+  // Same-browser instant sync between company tabs and standalone /admin Console tab
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const ch = new BroadcastChannel('atelier_platform_sync_v1');
+    platformChannelRef.current = ch;
+    ch.onmessage = (event) => {
+      const msg = event.data as { type?: string } | null;
+      if (msg?.type === 'PLATFORM_CHANGED') {
+        if (adminTokenRef.current) {
+          void refreshAdminOverviewSilent();
+        }
+        if (authTokenRef.current) {
+          void refreshSubscription();
+        }
+      }
+    };
+    return () => {
+      ch.close();
+      platformChannelRef.current = null;
+    };
+  }, [refreshAdminOverviewSilent, refreshSubscription]);
+
+  // Dedicated real-time SSE stream + ultra-fast 2.5s in-memory version check for Admin Console
+  // Guarantees near-instant updates across devices even through proxies that drop or buffer WebSockets
+  useEffect(() => {
+    if (!adminToken) {
+      lastAdminSigRef.current = '';
+      return;
+    }
+
+    let stopped = false;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeAbort: AbortController | null = null;
+    let lastServerSig = '';
+
+    const applyOverview = (payload: AdminOverviewPayload, serverSig?: string) => {
+      const sig =
+        serverSig ||
+        `${payload.state.config.updatedAt}|${payload.state.companies
+          .map((c) => `${c.id}:${c.name}:${c.status}:${c.planName}:${c.monthlyFeeRwf}:${c.updatedAt}:${c.notes || ''}`)
+          .join(';')}|${payload.state.payments
+          .map((p) => `${p.id}:${p.status}:${p.amountRwf}:${p.monthsCovered}:${p.verifiedAt || p.submittedAt}`)
+          .join(';')}`;
+      if (serverSig) lastServerSig = serverSig;
+      if (sig !== lastAdminSigRef.current) {
+        lastAdminSigRef.current = sig;
+        setAdminOverview(payload);
+      }
+      lastAdminPollAtRef.current = Date.now();
+    };
+
+    const connectAdminStream = async () => {
+      if (stopped || !adminTokenRef.current) return;
+      const controller = new AbortController();
+      activeAbort = controller;
+      try {
+        const res = await fetch('/api/admin/stream', {
+          method: 'GET',
+          cache: 'no-store',
+          headers: {
+            Accept: 'text/event-stream',
+            'x-admin-token': adminTokenRef.current,
+          },
+          signal: controller.signal,
+        });
+        if (res.status === 403) {
+          setAdminToken(null);
+          setAdminOverview(null);
+          return;
+        }
+        if (!res.ok || !res.body) {
+          throw new Error('SSE unavailable');
+        }
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+
+        while (!stopped) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          let sepIdx = buffer.indexOf('\n\n');
+          while (sepIdx >= 0) {
+            const rawEvent = buffer.slice(0, sepIdx);
+            buffer = buffer.slice(sepIdx + 2);
+            sepIdx = buffer.indexOf('\n\n');
+            const dataLine = rawEvent
+              .split('\n')
+              .find((l) => l.startsWith('data: '));
+            if (!dataLine) continue;
+            try {
+              const parsed = JSON.parse(dataLine.slice(6)) as {
+                type?: string;
+                sig?: string;
+                overview?: AdminOverviewPayload;
+              };
+              if (parsed.type === 'ADMIN_PLATFORM_UPDATED' && parsed.overview) {
+                applyOverview(parsed.overview, parsed.sig);
+              }
+            } catch {
+              // ignore malformed SSE chunk
+            }
+          }
+        }
+      } catch {
+        // stream dropped or aborted — retry quietly below
+      } finally {
+        if (!stopped && adminTokenRef.current) {
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(() => {
+            void connectAdminStream();
+          }, 2_000);
+        }
+      }
+    };
+
+    void connectAdminStream();
+
+    // Lightweight 2.5s server-memory version check (zero DB load) catches any missed frame instantly
+    const versionTimer = setInterval(async () => {
+      if (stopped || !navigator.onLine || !adminTokenRef.current) return;
+      if (document.visibilityState === 'hidden') return;
+      try {
+        const res = await fetch('/api/admin/version', {
+          cache: 'no-store',
+          headers: { 'x-admin-token': adminTokenRef.current },
+        });
+        if (res.status === 403) {
+          setAdminToken(null);
+          setAdminOverview(null);
+          return;
+        }
+        if (!res.ok) return;
+        const info = (await res.json()) as { sig?: string };
+        if (info.sig && info.sig !== lastServerSig) {
+          lastServerSig = info.sig;
+          void refreshAdminOverviewSilent();
+        }
+      } catch {
+        // ignore transient poll error
+      }
+    }, 2_500);
+
+    return () => {
+      stopped = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      clearInterval(versionTimer);
+      if (activeAbort) activeAbort.abort();
+    };
+  }, [adminToken, refreshAdminOverviewSilent]);
 
   // Instant same-device sync between installed PWA windows & tabs via BroadcastChannel + storage events
   useEffect(() => {
@@ -1491,7 +1870,11 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             inflation?: RwandaInflationPayload;
             subscription?: CompanySubscriptionView;
             overview?: AdminOverviewPayload;
+            sig?: string;
+            platformSeq?: number;
+            platformSig?: string;
             appVersion?: string;
+            brandingUpdatedAt?: string;
             branding?: {
               appVersion?: string;
               systemName?: string;
@@ -1532,7 +1915,19 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           } else if (msg.type === 'APP_BRANDING_UPDATED' && msg.branding) {
             applyAppBranding(msg.branding, true);
           } else if (msg.type === 'ADMIN_PLATFORM_UPDATED' && msg.overview) {
-            setAdminOverview(msg.overview);
+            const payload = msg.overview;
+            const sig =
+              msg.sig ||
+              `${payload.state.config.updatedAt}|${payload.state.companies
+                .map((c) => `${c.id}:${c.name}:${c.status}:${c.planName}:${c.monthlyFeeRwf}:${c.updatedAt}:${c.notes || ''}`)
+                .join(';')}|${payload.state.payments
+                .map((p) => `${p.id}:${p.status}:${p.amountRwf}:${p.monthsCovered}:${p.verifiedAt || p.submittedAt}`)
+                .join(';')}`;
+            if (sig !== lastAdminSigRef.current) {
+              lastAdminSigRef.current = sig;
+              setAdminOverview(payload);
+            }
+            lastAdminPollAtRef.current = Date.now();
           } else if (msg.type === 'PONG') {
             lastPongAtRef.current = Date.now();
             if (pongTimeoutTimer) {
@@ -1540,6 +1935,30 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               pongTimeoutTimer = null;
             }
             setSyncState('live');
+            if (msg.appVersion) {
+              triggerServiceWorkerUpdateIfNew(msg.appVersion);
+            }
+            if (
+              adminTokenRef.current &&
+              msg.platformSig &&
+              msg.platformSig !== lastAdminSigRef.current
+            ) {
+              void refreshAdminOverviewSilent();
+            }
+            if (
+              msg.brandingUpdatedAt &&
+              brandingUpdatedAtRef.current &&
+              msg.brandingUpdatedAt !== brandingUpdatedAtRef.current
+            ) {
+              void fetch('/api/app/branding', { cache: 'no-store' })
+                .then((res) => (res.ok ? res.json() : null))
+                .then((payload) => {
+                  if (payload?.systemName) {
+                    applyAppBranding(payload, true);
+                  }
+                })
+                .catch(() => {});
+            }
             if (authTokenRef.current) {
               if (hasPendingOfflineSync() || loadPendingOps().length > 0) {
                 void enqueuePush(authTokenRef.current, 'merge');
@@ -1665,9 +2084,16 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (authTokenRef.current && (hasPendingOfflineSync() || loadPendingOps().length > 0)) {
         void enqueuePush(authTokenRef.current, 'merge');
       }
+      if (
+        adminTokenRef.current &&
+        (!wsOpen || Date.now() - lastAdminPollAtRef.current > 12_000)
+      ) {
+        void refreshAdminOverviewSilent();
+      }
       if (!wsOpen) {
         if (authTokenRef.current) {
           void hydrateAndConnect(authTokenRef.current);
+          void refreshSubscription();
         }
         connectWs();
       }
@@ -1680,6 +2106,10 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (navigator.onLine) {
         if (authTokenRef.current) {
           void hydrateAndConnect(authTokenRef.current);
+          void refreshSubscription();
+        }
+        if (adminTokenRef.current) {
+          void refreshAdminOverviewSilent();
         }
         connectWs();
       }
@@ -1725,7 +2155,18 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         void browserSupabase.removeChannel(channel);
       }
     };
-  }, [adminToken, applyServerSnapshot, authToken, enqueuePush, hydrateAndConnect, showToast]);
+  }, [
+    adminToken,
+    applyAppBranding,
+    applyServerSnapshot,
+    authToken,
+    enqueuePush,
+    hydrateAndConnect,
+    refreshAdminOverviewSilent,
+    refreshSubscription,
+    showToast,
+    triggerServiceWorkerUpdateIfNew,
+  ]);
 
   const activateCompanySession = useCallback(
     async (opts: {
@@ -2863,6 +3304,654 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [data, persist, showToast]
   );
 
+  // ---------- Employees & Salaries ----------
+  const addEmployee = useCallback(
+    (input: Omit<Employee, 'id'>): ActionResult & { employee?: Employee } => {
+      const fullName = input.fullName.trim();
+      const role = input.role.trim();
+      const monthlySalary = Number(input.monthlySalary);
+      if (!fullName) {
+        return { ok: false, error: 'Employee full name is required.' };
+      }
+      if (!role) {
+        return { ok: false, error: 'Role or job title is required.' };
+      }
+      if (!Number.isFinite(monthlySalary) || monthlySalary < 0) {
+        return { ok: false, error: 'Monthly salary must be zero or greater.' };
+      }
+
+      const employee: Employee = {
+        id: generateId('EMP'),
+        fullName,
+        role,
+        department: input.department.trim() || 'Operations',
+        phone: input.phone.trim(),
+        email: input.email?.trim() || undefined,
+        monthlySalary,
+        paymentMethod: input.paymentMethod || 'Mobile Money',
+        startDate: input.startDate || new Date().toISOString(),
+        status: input.status === 'inactive' ? 'inactive' : 'active',
+        notes: input.notes?.trim() || undefined,
+      };
+
+      const current = latestDataRef.current;
+      const currentEmployees = Array.isArray(current.employees) ? current.employees : [];
+      const nextData: BusinessData = {
+        ...current,
+        employees: [employee, ...currentEmployees],
+      };
+
+      if (
+        !persist(nextData, [
+          { kind: 'upsert', collection: 'employees', id: employee.id, timestamp: Date.now() },
+        ])
+      ) {
+        return { ok: false, error: 'Failed to add employee.' };
+      }
+      showToast(`Added employee ${employee.fullName}`);
+      return { ok: true, employee };
+    },
+    [persist, showToast]
+  );
+
+  const updateEmployee = useCallback(
+    (id: string, updates: Partial<Omit<Employee, 'id'>>): ActionResult => {
+      const current = latestDataRef.current;
+      const currentEmployees = Array.isArray(current.employees) ? current.employees : [];
+      const existing = currentEmployees.find((e) => e.id === id);
+      if (!existing) {
+        return { ok: false, error: 'Employee record not found.' };
+      }
+
+      const nextName =
+        updates.fullName !== undefined ? updates.fullName.trim() : existing.fullName;
+      const nextRole = updates.role !== undefined ? updates.role.trim() : existing.role;
+      const nextSalary =
+        updates.monthlySalary !== undefined
+          ? Number(updates.monthlySalary)
+          : existing.monthlySalary;
+
+      if (!nextName) return { ok: false, error: 'Employee full name is required.' };
+      if (!nextRole) return { ok: false, error: 'Role or job title is required.' };
+      if (!Number.isFinite(nextSalary) || nextSalary < 0) {
+        return { ok: false, error: 'Monthly salary must be zero or greater.' };
+      }
+
+      const updated: Employee = {
+        ...existing,
+        ...updates,
+        id,
+        fullName: nextName,
+        role: nextRole,
+        department:
+          updates.department !== undefined
+            ? updates.department.trim() || 'Operations'
+            : existing.department,
+        phone: updates.phone !== undefined ? updates.phone.trim() : existing.phone,
+        email: updates.email !== undefined ? updates.email.trim() || undefined : existing.email,
+        monthlySalary: nextSalary,
+        notes: updates.notes !== undefined ? updates.notes.trim() || undefined : existing.notes,
+      };
+
+      const nextData: BusinessData = {
+        ...current,
+        employees: currentEmployees.map((e) => (e.id === id ? updated : e)),
+      };
+      if (
+        !persist(nextData, [{ kind: 'upsert', collection: 'employees', id, timestamp: Date.now() }])
+      ) {
+        return { ok: false, error: 'Failed to update employee.' };
+      }
+      showToast(`Updated ${updated.fullName}`);
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const deleteEmployee = useCallback(
+    (id: string): ActionResult => {
+      const current = latestDataRef.current;
+      const currentEmployees = Array.isArray(current.employees) ? current.employees : [];
+      const existing = currentEmployees.find((e) => e.id === id);
+      if (!existing) {
+        return { ok: false, error: 'Employee record not found.' };
+      }
+      const nextData: BusinessData = {
+        ...current,
+        employees: currentEmployees.filter((e) => e.id !== id),
+      };
+      if (
+        !persist(nextData, [{ kind: 'delete', collection: 'employees', id, timestamp: Date.now() }])
+      ) {
+        return { ok: false, error: 'Failed to remove employee.' };
+      }
+      showToast(`Removed ${existing.fullName}`, 'neutral');
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const recordSalaryPayment = useCallback(
+    (
+      input: Omit<SalaryPayment, 'id' | 'employeeName' | 'role' | 'netAmount' | 'expenseId'>,
+      alsoRecordExpense = true
+    ): ActionResult => {
+      const current = latestDataRef.current;
+      const currentEmployees = Array.isArray(current.employees) ? current.employees : [];
+      const currentPayments = Array.isArray(current.salaryPayments) ? current.salaryPayments : [];
+      const employee = currentEmployees.find((e) => e.id === input.employeeId);
+      if (!employee) {
+        return { ok: false, error: 'Select a valid employee.' };
+      }
+
+      const amount = Number(input.amount);
+      const bonus = Number(input.bonus || 0);
+      const deductions = Number(input.deductions || 0);
+      if (!Number.isFinite(amount) || amount < 0) {
+        return { ok: false, error: 'Base salary amount must be zero or greater.' };
+      }
+      if (!Number.isFinite(bonus) || bonus < 0 || !Number.isFinite(deductions) || deductions < 0) {
+        return { ok: false, error: 'Bonus and deductions must be zero or greater.' };
+      }
+      const netAmount = Math.max(0, amount + bonus - deductions);
+      if (netAmount <= 0) {
+        return { ok: false, error: 'Net salary payout must be greater than zero.' };
+      }
+
+      const now = Date.now();
+      const paymentId = generateId('SAL');
+      const ops: PendingMutationOp[] = [
+        { kind: 'upsert', collection: 'salaryPayments', id: paymentId, timestamp: now },
+      ];
+
+      let nextExpenses = current.expenses;
+      let expenseId: string | undefined;
+      if (alsoRecordExpense && (input.status === 'paid' || input.status === 'partial')) {
+        expenseId = generateId('EXP');
+        const expense: Expense = {
+          id: expenseId,
+          date: input.paymentDate,
+          category: 'Salaries',
+          description: `Salary (${input.payPeriod}) — ${employee.fullName} (${employee.role})`,
+          amount: netAmount,
+          paymentMethod: input.paymentMethod,
+          notes: input.reference?.trim()
+            ? `Ref: ${input.reference.trim()}${input.notes?.trim() ? ` · ${input.notes.trim()}` : ''}`
+            : input.notes?.trim() || undefined,
+        };
+        nextExpenses = [expense, ...current.expenses];
+        ops.push({ kind: 'upsert', collection: 'expenses', id: expenseId, timestamp: now });
+      }
+
+      const payment: SalaryPayment = {
+        id: paymentId,
+        employeeId: employee.id,
+        employeeName: employee.fullName,
+        role: employee.role,
+        payPeriod: input.payPeriod,
+        amount,
+        bonus,
+        deductions,
+        netAmount,
+        paymentDate: input.paymentDate,
+        paymentMethod: input.paymentMethod,
+        status: input.status,
+        reference: input.reference?.trim() || undefined,
+        expenseId,
+        notes: input.notes?.trim() || undefined,
+      };
+
+      const nextData: BusinessData = {
+        ...current,
+        expenses: nextExpenses,
+        salaryPayments: [payment, ...currentPayments],
+      };
+
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to record salary payment.' };
+      }
+      showToast(
+        expenseId
+          ? `Salary recorded for ${employee.fullName} & added to Expenses`
+          : `Salary recorded for ${employee.fullName}`
+      );
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const updateSalaryPayment = useCallback(
+    (
+      id: string,
+      updates: Partial<Omit<SalaryPayment, 'id' | 'employeeId' | 'employeeName' | 'role' | 'expenseId'>>
+    ): ActionResult => {
+      const current = latestDataRef.current;
+      const currentPayments = Array.isArray(current.salaryPayments) ? current.salaryPayments : [];
+      const existing = currentPayments.find((p) => p.id === id);
+      if (!existing) {
+        return { ok: false, error: 'Salary payment record not found.' };
+      }
+
+      const amount = updates.amount !== undefined ? Number(updates.amount) : existing.amount;
+      const bonus = updates.bonus !== undefined ? Number(updates.bonus) : Number(existing.bonus || 0);
+      const deductions =
+        updates.deductions !== undefined ? Number(updates.deductions) : Number(existing.deductions || 0);
+      if (!Number.isFinite(amount) || amount < 0 || bonus < 0 || deductions < 0) {
+        return { ok: false, error: 'Salary values must be zero or greater.' };
+      }
+      const netAmount = Math.max(0, amount + bonus - deductions);
+      if (netAmount <= 0) {
+        return { ok: false, error: 'Net salary payout must be greater than zero.' };
+      }
+
+      const updated: SalaryPayment = {
+        ...existing,
+        ...updates,
+        id,
+        amount,
+        bonus,
+        deductions,
+        netAmount,
+        reference:
+          updates.reference !== undefined ? updates.reference.trim() || undefined : existing.reference,
+        notes: updates.notes !== undefined ? updates.notes.trim() || undefined : existing.notes,
+      };
+
+      const now = Date.now();
+      const ops: PendingMutationOp[] = [
+        { kind: 'upsert', collection: 'salaryPayments', id, timestamp: now },
+      ];
+
+      let nextExpenses = current.expenses;
+      if (updated.expenseId) {
+        const expExists = current.expenses.some((e) => e.id === updated.expenseId);
+        if (expExists) {
+          nextExpenses = current.expenses.map((e) =>
+            e.id === updated.expenseId
+              ? {
+                  ...e,
+                  date: updated.paymentDate,
+                  amount: updated.netAmount,
+                  paymentMethod: updated.paymentMethod,
+                  description: `Salary (${updated.payPeriod}) — ${updated.employeeName} (${updated.role})`,
+                }
+              : e
+          );
+          ops.push({ kind: 'upsert', collection: 'expenses', id: updated.expenseId, timestamp: now });
+        }
+      }
+
+      const nextData: BusinessData = {
+        ...current,
+        expenses: nextExpenses,
+        salaryPayments: currentPayments.map((p) => (p.id === id ? updated : p)),
+      };
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to update salary payment.' };
+      }
+      showToast(`Updated salary payment for ${updated.employeeName}`);
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const deleteSalaryPayment = useCallback(
+    (id: string, removeLinkedExpense = false): ActionResult => {
+      const current = latestDataRef.current;
+      const currentPayments = Array.isArray(current.salaryPayments) ? current.salaryPayments : [];
+      const existing = currentPayments.find((p) => p.id === id);
+      if (!existing) {
+        return { ok: false, error: 'Salary payment record not found.' };
+      }
+      const now = Date.now();
+      const ops: PendingMutationOp[] = [
+        { kind: 'delete', collection: 'salaryPayments', id, timestamp: now },
+      ];
+      let nextExpenses = current.expenses;
+      if (removeLinkedExpense && existing.expenseId) {
+        nextExpenses = current.expenses.filter((e) => e.id !== existing.expenseId);
+        ops.push({ kind: 'delete', collection: 'expenses', id: existing.expenseId, timestamp: now });
+      }
+      const nextData: BusinessData = {
+        ...current,
+        expenses: nextExpenses,
+        salaryPayments: currentPayments.filter((p) => p.id !== id),
+      };
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to delete salary payment.' };
+      }
+      showToast(`Deleted salary payment ${id}`, 'neutral');
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  // ---------- Tax Management ----------
+  const addTaxRecord = useCallback(
+    (
+      input: Omit<TaxRecord, 'id' | 'expenseId'>,
+      alsoRecordExpense = true
+    ): ActionResult & { record?: TaxRecord } => {
+      const title = input.title.trim();
+      const period = input.period.trim();
+      if (!title) {
+        return { ok: false, error: 'Please enter a title or description for this tax record.' };
+      }
+      if (!period) {
+        return { ok: false, error: 'Please specify the tax period (e.g. 2026-12).' };
+      }
+      const ratePct = Number(input.ratePct);
+      const taxableBase = Number(input.taxableBase);
+      const amount = Number(input.amount);
+      const amountPaid = Number(input.amountPaid);
+      if (!Number.isFinite(ratePct) || ratePct < 0 || ratePct > 100) {
+        return { ok: false, error: 'Tax rate must be between 0% and 100%.' };
+      }
+      if (!Number.isFinite(taxableBase) || taxableBase < 0) {
+        return { ok: false, error: 'Taxable base must be 0 or greater.' };
+      }
+      if (!Number.isFinite(amount) || amount < 0) {
+        return { ok: false, error: 'Tax amount must be 0 or greater.' };
+      }
+      if (!Number.isFinite(amountPaid) || amountPaid < 0) {
+        return { ok: false, error: 'Amount paid must be 0 or greater.' };
+      }
+      if (!input.dueDate) {
+        return { ok: false, error: 'Please choose a due date.' };
+      }
+
+      const current = latestDataRef.current;
+      const currentTaxes = Array.isArray(current.taxRecords) ? current.taxRecords : [];
+      const taxId = generateId('TAX');
+      const now = Date.now();
+      const ops: PendingMutationOp[] = [
+        { kind: 'upsert', collection: 'taxRecords', id: taxId, timestamp: now },
+      ];
+
+      let expenseId: string | undefined;
+      let nextExpenses = current.expenses;
+      const effectivePaid = input.status === 'paid' ? (amountPaid > 0 ? amountPaid : amount) : amountPaid;
+      const paidDate =
+        input.status === 'paid' ? input.paidDate || new Date().toISOString() : input.paidDate;
+
+      if (alsoRecordExpense && input.status === 'paid' && effectivePaid > 0) {
+        expenseId = generateId('EXP');
+        const expense: Expense = {
+          id: expenseId,
+          date: paidDate || new Date().toISOString(),
+          category: 'Other',
+          description: `Tax (${input.taxType} · ${period}) — ${title}`,
+          amount: Math.round(effectivePaid),
+          paymentMethod: input.paymentMethod || 'Bank',
+          notes: input.reference ? `Ref: ${input.reference}` : input.notes,
+        };
+        nextExpenses = [expense, ...current.expenses];
+        ops.push({ kind: 'upsert', collection: 'expenses', id: expenseId, timestamp: now });
+      }
+
+      const record: TaxRecord = {
+        id: taxId,
+        taxType: input.taxType,
+        title,
+        period,
+        ratePct: Math.round(ratePct * 100) / 100,
+        taxableBase: Math.round(taxableBase),
+        amount: Math.round(amount),
+        amountPaid: Math.round(effectivePaid),
+        dueDate: input.dueDate,
+        paidDate,
+        status: input.status,
+        paymentMethod: input.paymentMethod,
+        reference: input.reference?.trim() || undefined,
+        expenseId,
+        notes: input.notes?.trim() || undefined,
+      };
+
+      const nextData: BusinessData = {
+        ...current,
+        expenses: nextExpenses,
+        taxRecords: [record, ...currentTaxes],
+      };
+
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to save tax record.' };
+      }
+      showToast(`Added ${record.taxType} record (${record.period})`);
+      return { ok: true, record };
+    },
+    [persist, showToast]
+  );
+
+  const updateTaxRecord = useCallback(
+    (
+      id: string,
+      updates: Partial<Omit<TaxRecord, 'id' | 'expenseId'>>
+    ): ActionResult => {
+      const current = latestDataRef.current;
+      const currentTaxes = Array.isArray(current.taxRecords) ? current.taxRecords : [];
+      const existing = currentTaxes.find((t) => t.id === id);
+      if (!existing) {
+        return { ok: false, error: 'Tax record not found.' };
+      }
+
+      const title = updates.title !== undefined ? updates.title.trim() : existing.title;
+      const period = updates.period !== undefined ? updates.period.trim() : existing.period;
+      if (!title) {
+        return { ok: false, error: 'Tax title cannot be empty.' };
+      }
+      if (!period) {
+        return { ok: false, error: 'Tax period cannot be empty.' };
+      }
+      const ratePct = updates.ratePct !== undefined ? Number(updates.ratePct) : existing.ratePct;
+      const taxableBase =
+        updates.taxableBase !== undefined ? Number(updates.taxableBase) : existing.taxableBase;
+      const amount = updates.amount !== undefined ? Number(updates.amount) : existing.amount;
+      const amountPaid =
+        updates.amountPaid !== undefined ? Number(updates.amountPaid) : existing.amountPaid;
+
+      if (!Number.isFinite(ratePct) || ratePct < 0 || ratePct > 100) {
+        return { ok: false, error: 'Tax rate must be between 0% and 100%.' };
+      }
+      if (!Number.isFinite(taxableBase) || taxableBase < 0) {
+        return { ok: false, error: 'Taxable base must be 0 or greater.' };
+      }
+      if (!Number.isFinite(amount) || amount < 0) {
+        return { ok: false, error: 'Tax amount must be 0 or greater.' };
+      }
+      if (!Number.isFinite(amountPaid) || amountPaid < 0) {
+        return { ok: false, error: 'Amount paid must be 0 or greater.' };
+      }
+
+      const nextStatus = updates.status ?? existing.status;
+      const effectivePaid =
+        nextStatus === 'paid' && amountPaid === 0 && amount > 0 ? amount : amountPaid;
+      const paidDate =
+        updates.paidDate !== undefined
+          ? updates.paidDate
+          : nextStatus === 'paid'
+          ? existing.paidDate || new Date().toISOString()
+          : existing.paidDate;
+
+      const updated: TaxRecord = {
+        ...existing,
+        ...updates,
+        title,
+        period,
+        ratePct: Math.round(ratePct * 100) / 100,
+        taxableBase: Math.round(taxableBase),
+        amount: Math.round(amount),
+        amountPaid: Math.round(effectivePaid),
+        status: nextStatus,
+        paidDate,
+        reference:
+          updates.reference !== undefined ? updates.reference.trim() || undefined : existing.reference,
+        notes: updates.notes !== undefined ? updates.notes.trim() || undefined : existing.notes,
+      };
+
+      const now = Date.now();
+      const ops: PendingMutationOp[] = [
+        { kind: 'upsert', collection: 'taxRecords', id, timestamp: now },
+      ];
+
+      let nextExpenses = current.expenses;
+      if (updated.expenseId) {
+        const expExists = current.expenses.some((e) => e.id === updated.expenseId);
+        if (expExists) {
+          nextExpenses = current.expenses.map((e) =>
+            e.id === updated.expenseId
+              ? {
+                  ...e,
+                  date: updated.paidDate || updated.dueDate,
+                  amount: updated.amountPaid > 0 ? updated.amountPaid : updated.amount,
+                  paymentMethod: updated.paymentMethod || e.paymentMethod,
+                  description: `Tax (${updated.taxType} · ${updated.period}) — ${updated.title}`,
+                  notes: updated.reference ? `Ref: ${updated.reference}` : updated.notes,
+                }
+              : e
+          );
+          ops.push({ kind: 'upsert', collection: 'expenses', id: updated.expenseId, timestamp: now });
+        }
+      }
+
+      const nextData: BusinessData = {
+        ...current,
+        expenses: nextExpenses,
+        taxRecords: currentTaxes.map((t) => (t.id === id ? updated : t)),
+      };
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to update tax record.' };
+      }
+      showToast(`Updated ${updated.taxType} record (${updated.period})`);
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const markTaxPaid = useCallback(
+    (
+      id: string,
+      payment: {
+        amountPaid?: number;
+        paidDate?: string;
+        paymentMethod: TaxRecord['paymentMethod'];
+        reference?: string;
+        notes?: string;
+      },
+      alsoRecordExpense = true
+    ): ActionResult => {
+      const current = latestDataRef.current;
+      const currentTaxes = Array.isArray(current.taxRecords) ? current.taxRecords : [];
+      const existing = currentTaxes.find((t) => t.id === id);
+      if (!existing) {
+        return { ok: false, error: 'Tax record not found.' };
+      }
+
+      const paidAmount =
+        payment.amountPaid !== undefined && Number.isFinite(Number(payment.amountPaid))
+          ? Math.round(Number(payment.amountPaid))
+          : existing.amount;
+      if (paidAmount < 0) {
+        return { ok: false, error: 'Paid amount must be 0 or greater.' };
+      }
+
+      const paidDate = payment.paidDate || new Date().toISOString();
+      const method = payment.paymentMethod || existing.paymentMethod || 'Bank';
+      const reference =
+        payment.reference !== undefined ? payment.reference.trim() || undefined : existing.reference;
+      const notes = payment.notes !== undefined ? payment.notes.trim() || undefined : existing.notes;
+      const now = Date.now();
+      const ops: PendingMutationOp[] = [
+        { kind: 'upsert', collection: 'taxRecords', id, timestamp: now },
+      ];
+
+      let nextExpenses = current.expenses;
+      let expenseId = existing.expenseId;
+
+      if (expenseId && current.expenses.some((e) => e.id === expenseId)) {
+        nextExpenses = current.expenses.map((e) =>
+          e.id === expenseId
+            ? {
+                ...e,
+                date: paidDate,
+                amount: paidAmount,
+                paymentMethod: method,
+                description: `Tax (${existing.taxType} · ${existing.period}) — ${existing.title}`,
+                notes: reference ? `Ref: ${reference}` : notes,
+              }
+            : e
+        );
+        ops.push({ kind: 'upsert', collection: 'expenses', id: expenseId, timestamp: now });
+      } else if (alsoRecordExpense && paidAmount > 0) {
+        expenseId = generateId('EXP');
+        const expense: Expense = {
+          id: expenseId,
+          date: paidDate,
+          category: 'Other',
+          description: `Tax (${existing.taxType} · ${existing.period}) — ${existing.title}`,
+          amount: paidAmount,
+          paymentMethod: method,
+          notes: reference ? `Ref: ${reference}` : notes,
+        };
+        nextExpenses = [expense, ...current.expenses];
+        ops.push({ kind: 'upsert', collection: 'expenses', id: expenseId, timestamp: now });
+      }
+
+      const updated: TaxRecord = {
+        ...existing,
+        status: 'paid',
+        amountPaid: paidAmount,
+        paidDate,
+        paymentMethod: method,
+        reference,
+        notes,
+        expenseId,
+      };
+
+      const nextData: BusinessData = {
+        ...current,
+        expenses: nextExpenses,
+        taxRecords: currentTaxes.map((t) => (t.id === id ? updated : t)),
+      };
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to mark tax record as paid.' };
+      }
+      showToast(`Marked ${existing.taxType} (${existing.period}) as paid`);
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const deleteTaxRecord = useCallback(
+    (id: string, removeLinkedExpense = false): ActionResult => {
+      const current = latestDataRef.current;
+      const currentTaxes = Array.isArray(current.taxRecords) ? current.taxRecords : [];
+      const existing = currentTaxes.find((t) => t.id === id);
+      if (!existing) {
+        return { ok: false, error: 'Tax record not found.' };
+      }
+      const now = Date.now();
+      const ops: PendingMutationOp[] = [
+        { kind: 'delete', collection: 'taxRecords', id, timestamp: now },
+      ];
+      let nextExpenses = current.expenses;
+      if (removeLinkedExpense && existing.expenseId) {
+        nextExpenses = current.expenses.filter((e) => e.id !== existing.expenseId);
+        ops.push({ kind: 'delete', collection: 'expenses', id: existing.expenseId, timestamp: now });
+      }
+      const nextData: BusinessData = {
+        ...current,
+        expenses: nextExpenses,
+        taxRecords: currentTaxes.filter((t) => t.id !== id),
+      };
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to delete tax record.' };
+      }
+      showToast(`Deleted tax record ${existing.title}`, 'neutral');
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
   const updateSettings = useCallback(
     (updates: Partial<BusinessSettings>): ActionResult => {
       const current = latestDataRef.current;
@@ -2934,8 +4023,14 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         await refreshAdminOverview();
       }
       if ('serviceWorker' in navigator) {
-        const reg = await navigator.serviceWorker.getRegistration();
-        if (reg) void reg.update();
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg && !reg.installing) {
+            await reg.update().catch(() => {});
+          }
+        } catch {
+          // Ignore transient service worker update fetch errors
+        }
       }
       showToast('Database & all installed devices are synced');
     } catch {
@@ -2974,15 +4069,29 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       );
       const now = Date.now();
       const ops: PendingMutationOp[] = [];
-      const collections: Array<'products' | 'sales' | 'purchases' | 'expenses' | 'stockMovements'> = [
+      const collections: Array<
+        | 'products'
+        | 'sales'
+        | 'purchases'
+        | 'expenses'
+        | 'stockMovements'
+        | 'employees'
+        | 'salaryPayments'
+        | 'taxRecords'
+      > = [
         'products',
         'sales',
         'purchases',
         'expenses',
         'stockMovements',
+        'employees',
+        'salaryPayments',
+        'taxRecords',
       ];
       for (const col of collections) {
-        for (const item of backupData[col]) {
+        const list = backupData[col];
+        if (!Array.isArray(list)) continue;
+        for (const item of list) {
           ops.push({ kind: 'upsert', collection: col, id: item.id, timestamp: now });
         }
       }
@@ -3065,6 +4174,8 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         billingModalOpen,
         setBillingModalOpen,
         refreshSubscription,
+        selectSubscriptionPlan,
+        cancelSubscription,
         submitSubscriptionPayment,
         adminAuthStatus,
         adminUnlocked: Boolean(adminToken),
@@ -3081,11 +4192,14 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         adminDeleteCompany,
         adminRecordPayment,
         adminReviewPayment,
+        adminUpdatePayment,
+        adminDeletePayment,
         adminUpdateConfig,
         adminDbStatus,
         adminDbLoading,
         refreshAdminDbStatus,
         adminSyncDatabaseNow,
+        adminFetchMigrationSql,
         addProduct,
         updateProduct,
         deleteProduct,
@@ -3098,6 +4212,16 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         recordExpense,
         updateExpense,
         deleteExpense,
+        addEmployee,
+        updateEmployee,
+        deleteEmployee,
+        recordSalaryPayment,
+        updateSalaryPayment,
+        deleteSalaryPayment,
+        addTaxRecord,
+        updateTaxRecord,
+        markTaxPaid,
+        deleteTaxRecord,
         themeMode,
         toggleTheme,
         syncNow,

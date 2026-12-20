@@ -1,11 +1,14 @@
-import { BusinessData, BusinessSettings } from '../types/business';
+import type { BusinessData, BusinessSettings } from '../types/business.ts';
 
 export type SyncCollection =
   | 'products'
   | 'sales'
   | 'purchases'
   | 'expenses'
-  | 'stockMovements';
+  | 'stockMovements'
+  | 'employees'
+  | 'salaryPayments'
+  | 'taxRecords';
 
 export type PendingMutationOp =
   | {
@@ -117,7 +120,10 @@ export function isBusinessDataEmpty(d: BusinessData): boolean {
     d.products.length === 0 &&
     d.sales.length === 0 &&
     d.purchases.length === 0 &&
-    d.expenses.length === 0
+    d.expenses.length === 0 &&
+    (d.employees?.length || 0) === 0 &&
+    (d.salaryPayments?.length || 0) === 0 &&
+    (d.taxRecords?.length || 0) === 0
   );
 }
 
@@ -150,6 +156,7 @@ function mergeSettingsPreserveCustom(
         : secondary.themeMode === 'dark' || secondary.themeMode === 'light'
         ? secondary.themeMode
         : 'light',
+    taxSettings: primary.taxSettings || secondary.taxSettings,
   };
 }
 
@@ -188,10 +195,15 @@ export function hasLocalAdditionsAbsentFromServer(
     'purchases',
     'expenses',
     'stockMovements',
+    'employees',
+    'salaryPayments',
+    'taxRecords',
   ];
   for (const col of collections) {
-    const serverIds = new Set((serverData[col] as Array<{ id: string }>).map((x) => x.id));
-    for (const item of localData[col] as Array<{ id: string }>) {
+    const serverArr = Array.isArray(serverData[col]) ? (serverData[col] as Array<{ id: string }>) : [];
+    const localArr = Array.isArray(localData[col]) ? (localData[col] as Array<{ id: string }>) : [];
+    const serverIds = new Set(serverArr.map((x) => x.id));
+    for (const item of localArr) {
       if (serverIds.has(item.id)) continue;
       if (tombstones && tombstones[`${col}:${item.id}`]) continue;
       return true;
@@ -256,6 +268,21 @@ export function mergeBusinessData(
       incomingData.stockMovements,
       'stockMovements'
     ),
+    employees: mergePreferIncoming(
+      baseData.employees || [],
+      incomingData.employees || [],
+      'employees'
+    ),
+    salaryPayments: mergePreferIncoming(
+      baseData.salaryPayments || [],
+      incomingData.salaryPayments || [],
+      'salaryPayments'
+    ),
+    taxRecords: mergePreferIncoming(
+      baseData.taxRecords || [],
+      incomingData.taxRecords || [],
+      'taxRecords'
+    ),
     settings: mergeSettingsPreserveCustom(incomingData.settings, baseData.settings),
   };
 }
@@ -283,12 +310,33 @@ export function reconcileBusinessData(
       tombstones,
       'stockMovements'
     );
+    const employees = mergeAdditionsById(
+      serverData.employees || [],
+      localData.employees || [],
+      tombstones,
+      'employees'
+    );
+    const salaryPayments = mergeAdditionsById(
+      serverData.salaryPayments || [],
+      localData.salaryPayments || [],
+      tombstones,
+      'salaryPayments'
+    );
+    const taxRecords = mergeAdditionsById(
+      serverData.taxRecords || [],
+      localData.taxRecords || [],
+      tombstones,
+      'taxRecords'
+    );
     return {
       products: products.items,
       sales: sales.items,
       purchases: purchases.items,
       expenses: expenses.items,
       stockMovements: stockMovements.items,
+      employees: employees.items,
+      salaryPayments: salaryPayments.items,
+      taxRecords: taxRecords.items,
       settings: mergeSettingsPreserveCustom(serverData.settings, localData.settings),
     };
   }
@@ -301,6 +349,9 @@ export function reconcileBusinessData(
       purchases: [...localData.purchases],
       expenses: [...localData.expenses],
       stockMovements: [...localData.stockMovements],
+      employees: [...(localData.employees || [])],
+      salaryPayments: [...(localData.salaryPayments || [])],
+      taxRecords: [...(localData.taxRecords || [])],
       settings: { ...localData.settings },
     };
   }
@@ -317,6 +368,24 @@ export function reconcileBusinessData(
       tombstones,
       'stockMovements'
     ).items,
+    employees: mergeAdditionsById(
+      serverData.employees || [],
+      localData.employees || [],
+      tombstones,
+      'employees'
+    ).items,
+    salaryPayments: mergeAdditionsById(
+      serverData.salaryPayments || [],
+      localData.salaryPayments || [],
+      tombstones,
+      'salaryPayments'
+    ).items,
+    taxRecords: mergeAdditionsById(
+      serverData.taxRecords || [],
+      localData.taxRecords || [],
+      tombstones,
+      'taxRecords'
+    ).items,
     settings: mergeSettingsPreserveCustom(serverData.settings, localData.settings),
   };
 
@@ -330,7 +399,7 @@ export function reconcileBusinessData(
     }
 
     if (op.kind === 'delete') {
-      const targetList = next[op.collection] as Array<{ id: string }>;
+      const targetList = (next[op.collection] || []) as Array<{ id: string }>;
       (next[op.collection] as Array<{ id: string }>) = targetList.filter(
         (item) => item.id !== op.id
       );
@@ -338,17 +407,18 @@ export function reconcileBusinessData(
     }
 
     if (op.kind === 'upsert') {
-      const localList = localData[op.collection] as Array<{ id: string }>;
+      const localList = (localData[op.collection] || []) as Array<{ id: string }>;
       const localRecord = localList.find((item) => item.id === op.id);
       if (!localRecord) continue;
 
-      const serverList = next[op.collection] as Array<{ id: string }>;
+      const serverList = (next[op.collection] || []) as Array<{ id: string }>;
       const existingIdx = serverList.findIndex((item) => item.id === op.id);
       if (existingIdx >= 0) {
         serverList[existingIdx] = localRecord;
       } else {
         serverList.unshift(localRecord);
       }
+      (next[op.collection] as Array<{ id: string }>) = serverList;
     }
   }
 

@@ -11,10 +11,12 @@ import {
   Package,
   Receipt,
   RefreshCw,
+  Scale,
   Settings,
   ShoppingBag,
   Sun,
   TrendingUp,
+  Users,
 } from 'lucide-react';
 import { NavSection } from '../types/business';
 import { useBusiness } from '../context/BusinessContext';
@@ -28,6 +30,8 @@ export const NAV_ITEMS: { id: NavSection; label: string; icon: React.FC<{ classN
   { id: 'purchases', label: 'Purchases', icon: ShoppingBag },
   { id: 'inventory', label: 'Inventory', icon: Package },
   { id: 'expenses', label: 'Expenses', icon: Receipt },
+  { id: 'employees', label: 'Employees', icon: Users },
+  { id: 'taxes', label: 'Taxes', icon: Scale },
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'income-statement', label: 'Income Statement', icon: FileSpreadsheet },
@@ -63,16 +67,18 @@ export const Sidebar: React.FC = () => {
   const isDark = themeMode === 'dark';
 
   const billingSummaryLabel = subscription
-    ? subscription.isExpired
+    ? subscription.effectiveStatus === 'cancelled'
+      ? 'Cancelled · Renew'
+      : subscription.isExpired
       ? 'Expired · Pay Now'
       : subscription.effectiveStatus === 'active'
       ? `Active · ${subscription.daysRemaining}d left`
       : `Trial · ${subscription.daysRemaining}d left`
     : 'Plan & Billing';
 
-  const billingRateLabel = subscription
-    ? `${subscription.company.monthlyFeeRwf.toLocaleString('en-US')} RWF/mo`
-    : '10,000 RWF/mo';
+  const sixMoK = Math.round(((subscription?.config.sixMonthPriceRwf ?? 100_000) / 1000));
+  const yrK = Math.round(((subscription?.config.yearlyPriceRwf ?? 250_000) / 1000));
+  const billingRateLabel = `${sixMoK}k/6m · ${yrK}k/yr`;
 
   return (
     <aside className="no-print hidden lg:flex lg:w-[264px] lg:shrink-0 lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 bg-[#090909] text-[#FFFFFF] border-r border-[#D4AF37]/25 z-30">
@@ -128,7 +134,9 @@ export const Sidebar: React.FC = () => {
           type="button"
           onClick={() => setBillingModalOpen(true)}
           className={`w-full flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
-            subscription?.isExpired
+            subscription?.effectiveStatus === 'cancelled'
+              ? 'border-[#F97316]/60 bg-[#F97316]/12 text-[#F97316] hover:bg-[#F97316] hover:text-[#FFFFFF]'
+              : subscription?.isExpired
               ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-[#D4AF37] hover:bg-[#D4AF37] hover:text-[#090909]'
               : 'border-[#FFFFFF]/12 bg-[#121212] text-[#FFFFFF]/85 hover:border-[#D4AF37]/70'
           }`}

@@ -7,14 +7,13 @@ import {
   Lock,
   LogIn,
   Moon,
-  ShieldCheck,
   Sun,
   UserPlus,
 } from 'lucide-react';
 import { useBusiness } from '../context/BusinessContext';
 import { SYSTEM_LOGO_URL } from '../utils/storage';
 
-type AuthTab = 'login' | 'register' | 'admin';
+type AuthTab = 'login' | 'register';
 
 export const PinLockScreen: React.FC = () => {
   const {
@@ -26,10 +25,6 @@ export const PinLockScreen: React.FC = () => {
     loginCompany,
     registerCompany,
     setupPin,
-    adminAuthStatus,
-    refreshAdminAuthStatus,
-    adminSetupPassword,
-    adminLogin,
     themeMode,
     toggleTheme,
     appBranding,
@@ -53,12 +48,6 @@ export const PinLockScreen: React.FC = () => {
   const [regConfirmPin, setRegConfirmPin] = useState('');
   const [showRegPin, setShowRegPin] = useState(false);
 
-  // Admin Sign In / Setup state (Admin Email + Password)
-  const [adminEmail, setAdminEmail] = useState('');
-  const [adminPassword, setAdminPassword] = useState('');
-  const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
-  const [showAdminPassword, setShowAdminPassword] = useState(false);
-
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -72,21 +61,13 @@ export const PinLockScreen: React.FC = () => {
     authStatus !== null &&
     !authStatus.hasPin &&
     !hasLocalPin;
-  const isAdminSetupMode = adminAuthStatus !== null && !adminAuthStatus.hasAdminPassword;
   const activePinValue = isInitialSetupMode && setupStage === 'confirm' ? confirmSetupPin : pin;
-
-  useEffect(() => {
-    void refreshAdminAuthStatus();
-  }, [refreshAdminAuthStatus]);
 
   const switchTab = (next: AuthTab) => {
     setActiveTab(next);
     setLocalError(null);
     setSetupStage('enter');
     setConfirmSetupPin('');
-    if (next === 'admin') {
-      void refreshAdminAuthStatus();
-    }
   };
 
   const setActivePinDigits = (raw: string) => {
@@ -209,48 +190,6 @@ export const PinLockScreen: React.FC = () => {
     }
   };
 
-  const handleAdminSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLocalError(null);
-    const cleanEmail = adminEmail.trim().toLowerCase();
-    if (!cleanEmail.includes('@')) {
-      setLocalError('Please enter a valid admin email address.');
-      return;
-    }
-    if (isAdminSetupMode) {
-      if (adminPassword.length < 6) {
-        setLocalError('Admin password must be at least 6 characters.');
-        return;
-      }
-      if (adminPassword !== adminConfirmPassword) {
-        setLocalError('Passwords do not match.');
-        setAdminConfirmPassword('');
-        return;
-      }
-      setSubmitting(true);
-      const res = await adminSetupPassword(cleanEmail, adminPassword);
-      setSubmitting(false);
-      if (!res.ok) {
-        setLocalError(res.error || 'Could not configure admin console.');
-      } else {
-        setAdminPassword('');
-        setAdminConfirmPassword('');
-      }
-      return;
-    }
-    if (!adminPassword) {
-      setLocalError('Please enter your admin password.');
-      return;
-    }
-    setSubmitting(true);
-    const res = await adminLogin(cleanEmail, adminPassword);
-    setSubmitting(false);
-    if (!res.ok) {
-      setLocalError(res.error || 'Invalid admin email or password.');
-      setAdminPassword('');
-    }
-  };
-
   useEffect(() => {
     if (activeTab !== 'login') return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -302,10 +241,6 @@ export const PinLockScreen: React.FC = () => {
           <h1 className="mt-1 font-display text-2xl font-bold text-[#090909] dark:text-[#FFFFFF]">
             {activeTab === 'register'
               ? 'Register Your Company'
-              : activeTab === 'admin'
-              ? isAdminSetupMode
-                ? 'Set Up Admin Console'
-                : 'Admin Sign In'
               : authLoading
               ? 'Verifying Workspace'
               : isInitialSetupMode
@@ -316,11 +251,7 @@ export const PinLockScreen: React.FC = () => {
           </h1>
           <p className="mt-1 text-xs text-[#090909]/65 dark:text-[#FFFFFF]/65">
             {activeTab === 'register'
-              ? 'Start with a 30-day free trial · 10,000 RWF/month via MoMo after trial.'
-              : activeTab === 'admin'
-              ? isAdminSetupMode
-                ? 'Create your admin email and password to manage companies and MoMo payments.'
-                : 'Sign in with your admin email and password to access the Admin Console.'
+              ? 'Start with a 30-day free trial · 100,000 RWF/6 months or 250,000 RWF/year.'
               : authLoading
               ? 'Connecting to secure verification service...'
               : isInitialSetupMode
@@ -332,7 +263,7 @@ export const PinLockScreen: React.FC = () => {
         </div>
 
         {/* Mode Switcher Tabs */}
-        <div className="mt-5 grid grid-cols-3 gap-1 rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/10 bg-[#090909]/[0.04] dark:bg-[#181818] p-1">
+        <div className="mt-5 grid grid-cols-2 gap-1 rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/10 bg-[#090909]/[0.04] dark:bg-[#181818] p-1">
           <button
             type="button"
             onClick={() => switchTab('login')}
@@ -356,18 +287,6 @@ export const PinLockScreen: React.FC = () => {
           >
             <UserPlus className="h-3.5 w-3.5" />
             <span>Register</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchTab('admin')}
-            className={`flex items-center justify-center gap-1.5 rounded-lg py-2 text-[11px] font-semibold transition-all ${
-              activeTab === 'admin'
-                ? 'bg-[#090909] text-[#D4AF37] shadow-sm'
-                : 'text-[#090909]/65 dark:text-[#FFFFFF]/65 hover:text-[#090909] dark:hover:text-[#FFFFFF]'
-            }`}
-          >
-            <ShieldCheck className="h-3.5 w-3.5" />
-            <span>Admin</span>
           </button>
         </div>
 
@@ -718,101 +637,6 @@ export const PinLockScreen: React.FC = () => {
                 Sign in with PIN
               </button>
             </p>
-          </form>
-        )}
-
-        {/* Standalone Admin Sign In / Setup Form (Email + Password) */}
-        {activeTab === 'admin' && (
-          <form onSubmit={handleAdminSubmit} className="mt-5 space-y-3.5">
-            <div>
-              <label className="block text-xs font-semibold mb-1 text-[#090909]/80 dark:text-[#FFFFFF]/80">
-                Admin Email
-              </label>
-              <input
-                type="email"
-                required
-                autoComplete="email"
-                value={adminEmail}
-                disabled={submitting}
-                onChange={(e) => {
-                  setLocalError(null);
-                  setAdminEmail(e.target.value);
-                }}
-                placeholder="admin@company.com"
-                className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm text-[#090909] dark:text-[#FFFFFF] placeholder:text-[#090909]/40 dark:placeholder:text-[#FFFFFF]/40 focus:border-[#D4AF37] focus:outline-none"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold mb-1 text-[#090909]/80 dark:text-[#FFFFFF]/80">
-                {isAdminSetupMode ? 'New Admin Password' : 'Admin Password'}
-              </label>
-              <div className="relative">
-                <input
-                  type={showAdminPassword ? 'text' : 'password'}
-                  required
-                  autoComplete={isAdminSetupMode ? 'new-password' : 'current-password'}
-                  value={adminPassword}
-                  disabled={submitting}
-                  onChange={(e) => {
-                    setLocalError(null);
-                    setAdminPassword(e.target.value);
-                  }}
-                  placeholder={isAdminSetupMode ? 'At least 6 characters' : 'Enter admin password'}
-                  className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 pr-10 text-sm text-[#090909] dark:text-[#FFFFFF] placeholder:text-[#090909]/40 dark:placeholder:text-[#FFFFFF]/40 focus:border-[#D4AF37] focus:outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowAdminPassword((prev) => !prev)}
-                  aria-label={showAdminPassword ? 'Hide password' : 'Show password'}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-[#090909]/55 dark:text-[#FFFFFF]/55 hover:text-[#090909] dark:hover:text-[#FFFFFF]"
-                >
-                  {showAdminPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
-            </div>
-
-            {isAdminSetupMode && (
-              <div>
-                <label className="block text-xs font-semibold mb-1 text-[#090909]/80 dark:text-[#FFFFFF]/80">
-                  Confirm Admin Password
-                </label>
-                <input
-                  type={showAdminPassword ? 'text' : 'password'}
-                  required
-                  autoComplete="new-password"
-                  value={adminConfirmPassword}
-                  disabled={submitting}
-                  onChange={(e) => {
-                    setLocalError(null);
-                    setAdminConfirmPassword(e.target.value);
-                  }}
-                  placeholder="Re-enter password"
-                  className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm text-[#090909] dark:text-[#FFFFFF] placeholder:text-[#090909]/40 dark:placeholder:text-[#FFFFFF]/40 focus:border-[#D4AF37] focus:outline-none"
-                />
-              </div>
-            )}
-
-            {displayError && (
-              <div className="rounded-xl border border-[#090909] dark:border-[#D4AF37]/40 bg-[#090909] px-3.5 py-2.5 text-center text-xs font-medium text-[#D4AF37]">
-                {displayError}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#090909] py-3 text-sm font-semibold text-[#D4AF37] border border-[#D4AF37] transition-all hover:bg-[#D4AF37] hover:text-[#090909] disabled:opacity-45"
-            >
-              <ShieldCheck className="h-4 w-4" />
-              <span>
-                {submitting
-                  ? 'Verifying...'
-                  : isAdminSetupMode
-                  ? 'Save Admin & Enter Console'
-                  : 'Sign In as Admin'}
-              </span>
-            </button>
           </form>
         )}
       </div>

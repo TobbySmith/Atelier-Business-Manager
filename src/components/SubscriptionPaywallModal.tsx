@@ -1,10 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   Clock,
   Copy,
   CreditCard,
-  ShieldCheck,
   Smartphone,
   X,
 } from 'lucide-react';
@@ -20,13 +19,13 @@ export const SubscriptionPaywallModal: React.FC = () => {
     subscription,
     billingModalOpen,
     setBillingModalOpen,
-    activeSection,
-    setActiveSection,
+    selectSubscriptionPlan,
+    cancelSubscription,
     submitSubscriptionPayment,
     refreshSubscription,
   } = useBusiness();
 
-  const [monthsCovered, setMonthsCovered] = useState<number>(1);
+  const [monthsCovered, setMonthsCovered] = useState<6 | 12>(6);
   const [method, setMethod] = useState<BillingPaymentMethod>('MTN MoMo');
   const [payerPhone, setPayerPhone] = useState<string>('');
   const [referenceCode, setReferenceCode] = useState<string>('');
@@ -35,16 +34,65 @@ export const SubscriptionPaywallModal: React.FC = () => {
   const [submitting, setSubmitting] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedMsg, setSubmittedMsg] = useState<string | null>(null);
+  const [confirmCancel, setConfirmCancel] = useState<boolean>(false);
+  const [cancelReason, setCancelReason] = useState<string>('');
+  const [cancelling, setCancelling] = useState<boolean>(false);
 
-  if (!subscription) return null;
+  useEffect(() => {
+    if (!subscription) return;
+    const planLower = (subscription.company.planName || '').toLowerCase();
+    const yearly = Number(subscription.config.yearlyPriceRwf || 250_000);
+    if (planLower.includes('year') || Number(subscription.company.monthlyFeeRwf) === yearly) {
+      setMonthsCovered(12);
+    } else if (planLower.includes('6 month')) {
+      setMonthsCovered(6);
+    }
+  }, [subscription?.company.id, subscription?.company.planName, subscription?.company.monthlyFeeRwf, subscription?.config.yearlyPriceRwf]);
 
-  const isExpiredBlocking = subscription.isExpired && activeSection !== 'admin';
+  if (!subscription) {
+    if (!billingModalOpen) return null;
+    return (
+      <div
+        className="no-print fixed inset-0 z-50 flex items-center justify-center bg-[#090909]/80 p-4 backdrop-blur-sm"
+        role="dialog"
+        aria-modal="true"
+      >
+        <div className="w-full max-w-sm rounded-2xl border border-[#D4AF37]/50 bg-[#FFFFFF] dark:bg-[#111111] p-6 text-center space-y-4 shadow-2xl">
+          <p className="text-sm font-semibold text-[#090909] dark:text-[#FFFFFF]">
+            Loading Subscription Details...
+          </p>
+          <p className="text-xs text-[#090909]/65 dark:text-[#FFFFFF]/65">
+            Make sure you are online to manage or cancel your subscription in real time.
+          </p>
+          <div className="flex items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() => void refreshSubscription()}
+              className="rounded-xl bg-[#D4AF37] px-4 py-2 text-xs font-semibold text-[#090909]"
+            >
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setBillingModalOpen(false)}
+              className="rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 px-4 py-2 text-xs font-medium text-[#090909] dark:text-[#FFFFFF]"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const isExpiredBlocking = subscription.isExpired;
   const isOpen = isExpiredBlocking || billingModalOpen;
 
   if (!isOpen) return null;
 
-  const monthlyFee = subscription.company.monthlyFeeRwf || subscription.config.monthlyPriceRwf || 10_000;
-  const totalDue = monthlyFee * monthsCovered;
+  const sixMonthPrice = Number(subscription.config.sixMonthPriceRwf || 100_000);
+  const yearlyPrice = Number(subscription.config.yearlyPriceRwf || 250_000);
+  const totalDue = monthsCovered === 12 ? yearlyPrice : sixMonthPrice;
   const momoNumber = subscription.config.momoPaymentNumber || '+250793415218';
   const systemName = subscription.config.systemName || 'Atelier Business Manager';
   const endDateStr = new Date(
@@ -69,13 +117,9 @@ export const SubscriptionPaywallModal: React.FC = () => {
     e.preventDefault();
     setError(null);
     setSubmittedMsg(null);
-    if (referenceCode.trim().length < 3) {
-      setError('Enter the MoMo transaction reference ID from your payment SMS.');
-      return;
-    }
     setSubmitting(true);
     const res = await submitSubscriptionPayment({
-      referenceCode: referenceCode.trim(),
+      referenceCode: referenceCode.trim() || undefined,
       payerPhone: payerPhone.trim(),
       monthsCovered,
       method,
@@ -111,20 +155,24 @@ export const SubscriptionPaywallModal: React.FC = () => {
               id="subscription-modal-title"
               className="mt-1 font-display text-2xl font-bold tracking-tight text-[#FFFFFF]"
             >
-              {subscription.isExpired
+              {subscription.effectiveStatus === 'cancelled'
+                ? 'Subscription Cancelled'
+                : subscription.isExpired
                 ? subscription.effectiveStatus === 'suspended'
                   ? 'Account Suspended'
                   : subscription.company.lastPaidAt
-                  ? 'Monthly Subscription Ended'
+                  ? 'Subscription Ended'
                   : 'Your 30-Day Free Trial Has Ended'
                 : subscription.effectiveStatus === 'trial'
                 ? `30-Day Trial · ${subscription.daysRemaining} ${subscription.daysRemaining === 1 ? 'Day' : 'Days'} Left`
                 : `Active Plan · ${subscription.daysRemaining} ${subscription.daysRemaining === 1 ? 'Day' : 'Days'} Remaining`}
             </h2>
             <p className="mt-1 text-xs text-[#FFFFFF]/70">
-              {subscription.isExpired
+              {subscription.effectiveStatus === 'cancelled'
+                ? 'Your subscription is cancelled and synced with the Admin Console. Choose a plan below to re-subscribe anytime.'
+                : subscription.isExpired
                 ? `Access expired on ${endDateStr}. Complete your payment via Mobile Money to continue using your workspace.`
-                : `Current period ends on ${endDateStr}. You can renew anytime via Mobile Money.`}
+                : `Current period ends on ${endDateStr}. You can renew or cancel anytime.`}
             </p>
           </div>
           {!isExpiredBlocking && (
@@ -155,7 +203,7 @@ export const SubscriptionPaywallModal: React.FC = () => {
                   {momoNumber}
                 </p>
                 <p className="text-[11px] text-[#090909]/60 dark:text-[#FFFFFF]/60">
-                  {subscription.config.momoAccountName} · {formatRwf(monthlyFee)} / month
+                  {subscription.config.momoAccountName} · {formatRwf(sixMonthPrice)} / 6m · {formatRwf(yearlyPrice)} / yr
                 </p>
               </div>
             </div>
@@ -189,38 +237,83 @@ export const SubscriptionPaywallModal: React.FC = () => {
 
           {/* Confirmation Form */}
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div>
-                <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
-                  Subscription Duration
-                </label>
-                <select
-                  value={monthsCovered}
-                  onChange={(e) => setMonthsCovered(Number(e.target.value))}
-                  className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2.5 text-sm font-mono text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+            <div className="space-y-2">
+              <p className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                Choose Subscription Plan
+              </p>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMonthsCovered(6);
+                    void selectSubscriptionPlan(6);
+                  }}
+                  className={`rounded-xl border-2 p-3.5 text-left transition-all ${
+                    monthsCovered === 6
+                      ? 'border-[#D4AF37] bg-[#D4AF37]/10'
+                      : 'border-[#090909]/12 dark:border-[#FFFFFF]/12 hover:border-[#D4AF37]/50'
+                  }`}
                 >
-                  <option value={1}>1 Month — {formatRwf(monthlyFee * 1)}</option>
-                  <option value={3}>3 Months — {formatRwf(monthlyFee * 3)}</option>
-                  <option value={6}>6 Months — {formatRwf(monthlyFee * 6)}</option>
-                  <option value={12}>12 Months — {formatRwf(monthlyFee * 12)}</option>
-                </select>
-              </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                      6 Months Plan
+                    </span>
+                    <span className={`h-4 w-4 rounded-full border-2 flex items-center justify-center ${monthsCovered === 6 ? 'border-[#D4AF37] bg-[#D4AF37]' : 'border-[#090909]/30 dark:border-[#FFFFFF]/30'}`}>
+                      {monthsCovered === 6 && <Check className="h-2.5 w-2.5 text-[#090909]" />}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 font-mono text-lg font-bold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
+                    {formatRwf(sixMonthPrice)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                    Full access for 6 months
+                  </p>
+                </button>
 
-              <div>
-                <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
-                  Payment Method
-                </label>
-                <select
-                  value={method}
-                  onChange={(e) => setMethod(e.target.value as BillingPaymentMethod)}
-                  className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2.5 text-sm text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMonthsCovered(12);
+                    void selectSubscriptionPlan(12);
+                  }}
+                  className={`rounded-xl border-2 p-3.5 text-left transition-all ${
+                    monthsCovered === 12
+                      ? 'border-[#D4AF37] bg-[#D4AF37]/10'
+                      : 'border-[#090909]/12 dark:border-[#FFFFFF]/12 hover:border-[#D4AF37]/50'
+                  }`}
                 >
-                  <option value="MTN MoMo">MTN MoMo</option>
-                  <option value="Airtel Money">Airtel Money</option>
-                  <option value="Bank Transfer">Bank Transfer</option>
-                  <option value="Cash">Cash</option>
-                </select>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                      1 Year Plan
+                    </span>
+                    <span className={`h-4 w-4 rounded-full border-2 flex items-center justify-center ${monthsCovered === 12 ? 'border-[#D4AF37] bg-[#D4AF37]' : 'border-[#090909]/30 dark:border-[#FFFFFF]/30'}`}>
+                      {monthsCovered === 12 && <Check className="h-2.5 w-2.5 text-[#090909]" />}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 font-mono text-lg font-bold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
+                    {formatRwf(yearlyPrice)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                    Full access for 12 months
+                  </p>
+                </button>
               </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
+                Payment Method
+              </label>
+              <select
+                value={method}
+                onChange={(e) => setMethod(e.target.value as BillingPaymentMethod)}
+                className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2.5 text-sm text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+              >
+                <option value="MTN MoMo">MTN MoMo</option>
+                <option value="Airtel Money">Airtel Money</option>
+                <option value="Bank Transfer">Bank Transfer</option>
+                <option value="Cash">Cash</option>
+              </select>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -239,14 +332,13 @@ export const SubscriptionPaywallModal: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
-                  Transaction Reference / ID
+                  Transaction Reference / ID (Optional)
                 </label>
                 <input
                   type="text"
-                  required
                   value={referenceCode}
                   onChange={(e) => setReferenceCode(e.target.value)}
-                  placeholder="e.g. MP261218.0945..."
+                  placeholder="Optional — e.g. MP261218.0945..."
                   className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm font-mono text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
                 />
               </div>
@@ -291,6 +383,96 @@ export const SubscriptionPaywallModal: React.FC = () => {
             </button>
           </form>
 
+          {/* Cancel Subscription Panel */}
+          {subscription.effectiveStatus !== 'cancelled' &&
+            subscription.effectiveStatus !== 'suspended' && (
+              <div className="rounded-xl border border-[#F97316]/35 bg-[#F97316]/[0.06] p-4 space-y-3">
+                {!confirmCancel ? (
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                        Need to pause or stop?
+                      </p>
+                      <p className="text-[11px] text-[#090909]/65 dark:text-[#FFFFFF]/65">
+                        Cancel anytime. Your status updates in the Admin Console immediately and your data stays safe.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setCancelReason('');
+                        setConfirmCancel(true);
+                      }}
+                      className="rounded-xl border border-[#F97316]/70 bg-[#F97316]/12 px-4 py-2 text-xs font-semibold text-[#F97316] hover:bg-[#F97316] hover:text-[#FFFFFF] transition-colors whitespace-nowrap"
+                    >
+                      Cancel Subscription
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    <p className="text-xs font-semibold text-[#F97316]">
+                      Confirm subscription cancellation for {subscription.company.name}
+                    </p>
+                    <input
+                      type="text"
+                      value={cancelReason}
+                      onChange={(e) => setCancelReason(e.target.value)}
+                      placeholder="Optional reason (e.g. Pausing operations, switching plan)"
+                      maxLength={200}
+                      className="w-full rounded-xl border border-[#F97316]/40 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2 text-xs text-[#090909] dark:text-[#FFFFFF] focus:border-[#F97316] focus:outline-none"
+                    />
+                    {error && (
+                      <p className="text-xs font-medium text-[#DC2626]">{error}</p>
+                    )}
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={cancelling}
+                        onClick={() => setConfirmCancel(false)}
+                        className="rounded-xl border border-[#090909]/15 dark:border-[#FFFFFF]/20 px-3.5 py-2 text-xs font-medium text-[#090909] dark:text-[#FFFFFF]"
+                      >
+                        Keep Plan
+                      </button>
+                      <button
+                        type="button"
+                        disabled={cancelling}
+                        onClick={async () => {
+                          setError(null);
+                          setCancelling(true);
+                          setBillingModalOpen(true);
+                          const res = await cancelSubscription(cancelReason);
+                          setCancelling(false);
+                          if (!res.ok) {
+                            setError(res.error || 'Could not cancel subscription.');
+                            return;
+                          }
+                          setConfirmCancel(false);
+                          setCancelReason('');
+                        }}
+                        className="rounded-xl bg-[#F97316] px-4 py-2 text-xs font-semibold text-[#FFFFFF] hover:brightness-105 disabled:opacity-50"
+                      >
+                        {cancelling ? 'Cancelling...' : 'Yes, Cancel Subscription'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+
+          {subscription.effectiveStatus === 'cancelled' && (
+            <div className="rounded-xl border border-[#F97316]/40 bg-[#F97316]/10 px-4 py-3 text-xs space-y-1">
+              <p className="font-semibold text-[#F97316]">
+                Cancelled on {new Date(subscription.company.updatedAt).toLocaleDateString()} — synced with Admin Console
+              </p>
+              {subscription.company.notes && (
+                <p className="text-[11px] text-[#090909]/70 dark:text-[#FFFFFF]/70">
+                  {subscription.company.notes}
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Footer Actions */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#090909]/10 dark:border-[#FFFFFF]/12 pt-4">
             <button
@@ -300,17 +482,9 @@ export const SubscriptionPaywallModal: React.FC = () => {
             >
               Refresh Status
             </button>
-            <button
-              type="button"
-              onClick={() => {
-                setBillingModalOpen(false);
-                setActiveSection('admin');
-              }}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#090909] dark:text-[#D4AF37] hover:underline"
-            >
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>Open Admin Console</span>
-            </button>
+            <p className="text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
+              Status syncs in real time with Admin Console
+            </p>
           </div>
         </div>
       </div>

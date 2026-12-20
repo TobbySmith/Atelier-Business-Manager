@@ -12,11 +12,18 @@ create table if not exists public.platform_config (
   id text primary key,
   system_name text not null default 'Atelier Business Manager',
   monthly_price_rwf numeric not null default 10000,
+  six_month_price_rwf numeric not null default 100000,
+  yearly_price_rwf numeric not null default 250000,
   trial_days integer not null default 30,
   momo_payment_number text not null default '+250793415218',
   momo_account_name text not null default 'Atelier Business Manager',
   updated_at timestamptz not null default now()
 );
+
+alter table public.platform_config
+  add column if not exists six_month_price_rwf numeric not null default 100000;
+alter table public.platform_config
+  add column if not exists yearly_price_rwf numeric not null default 250000;
 
 insert into public.platform_config (id)
 values ('default')
@@ -208,6 +215,11 @@ create table if not exists public.business_settings (
   date_format text not null default 'YYYY-MM-DD',
   show_rwanda_inflation boolean not null default true,
   theme_mode text not null default 'light',
+  tin_number text,
+  vat_registered boolean not null default false,
+  vat_rate_pct numeric not null default 18,
+  turnover_tax_rate_pct numeric not null default 3,
+  tax_filing_frequency text not null default 'Monthly',
   pin_hash text,
   updated_at timestamptz not null default now()
 );
@@ -218,11 +230,89 @@ alter table public.business_settings
   add column if not exists show_rwanda_inflation boolean not null default true;
 alter table public.business_settings
   add column if not exists theme_mode text not null default 'light';
+alter table public.business_settings
+  add column if not exists tin_number text;
+alter table public.business_settings
+  add column if not exists vat_registered boolean not null default false;
+alter table public.business_settings
+  add column if not exists vat_rate_pct numeric not null default 18;
+alter table public.business_settings
+  add column if not exists turnover_tax_rate_pct numeric not null default 3;
+alter table public.business_settings
+  add column if not exists tax_filing_frequency text not null default 'Monthly';
 
 -- Ensure existing default row belongs to Rafotech
 insert into public.business_settings (id, company_id, business_name)
 values ('default', 'rafotech', 'Rafotech')
 on conflict (id) do update set company_id = coalesce(nullif(public.business_settings.company_id, ''), 'rafotech');
+
+-- 9b. Multi-tenant Employees table
+create table if not exists public.employees (
+  id text primary key,
+  company_id text not null default 'rafotech',
+  full_name text not null,
+  role text not null default 'Staff',
+  department text not null default 'Operations',
+  phone text not null default '',
+  email text,
+  monthly_salary numeric not null default 0,
+  payment_method text not null default 'Mobile Money',
+  start_date text not null,
+  status text not null default 'active',
+  notes text,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.employees
+  add column if not exists company_id text not null default 'rafotech';
+
+-- 9c. Multi-tenant Employee Salary Payments table
+create table if not exists public.salary_payments (
+  id text primary key,
+  company_id text not null default 'rafotech',
+  employee_id text not null,
+  employee_name text not null,
+  role text not null default 'Staff',
+  pay_period text not null,
+  amount numeric not null default 0,
+  bonus numeric not null default 0,
+  deductions numeric not null default 0,
+  net_amount numeric not null default 0,
+  payment_date text not null,
+  payment_method text not null default 'Mobile Money',
+  status text not null default 'paid',
+  reference text,
+  expense_id text,
+  notes text,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.salary_payments
+  add column if not exists company_id text not null default 'rafotech';
+
+-- 9d. Multi-tenant Tax Records table
+create table if not exists public.tax_records (
+  id text primary key,
+  company_id text not null default 'rafotech',
+  tax_type text not null default 'VAT',
+  title text not null,
+  period text not null,
+  rate_pct numeric not null default 0,
+  taxable_base numeric not null default 0,
+  amount numeric not null default 0,
+  amount_paid numeric not null default 0,
+  due_date text not null,
+  paid_date text,
+  status text not null default 'pending',
+  payment_method text,
+  reference text,
+  expense_id text,
+  notes text,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.tax_records
+  add column if not exists company_id text not null default 'rafotech';
 
 -- 10. Per-company performance indexes
 create index if not exists idx_products_company_date on public.products (company_id, date_added desc);
@@ -238,6 +328,10 @@ create index if not exists idx_stock_movements_company_date on public.stock_move
 create index if not exists idx_stock_movements_date on public.stock_movements (date desc);
 create index if not exists idx_stock_movements_product_id on public.stock_movements (product_id);
 create index if not exists idx_business_settings_company on public.business_settings (company_id);
+create index if not exists idx_employees_company on public.employees (company_id);
+create index if not exists idx_salary_payments_company_date on public.salary_payments (company_id, payment_date desc);
+create index if not exists idx_salary_payments_employee on public.salary_payments (employee_id);
+create index if not exists idx_tax_records_company_due on public.tax_records (company_id, due_date desc);
 
 -- 11. Strict Row Level Security (private multi-tenant isolation)
 -- All direct anon/public browser access is blocked by RLS.
@@ -253,6 +347,9 @@ alter table public.purchases enable row level security;
 alter table public.expenses enable row level security;
 alter table public.stock_movements enable row level security;
 alter table public.business_settings enable row level security;
+alter table public.employees enable row level security;
+alter table public.salary_payments enable row level security;
+alter table public.tax_records enable row level security;
 
 drop policy if exists "Allow realtime read on products" on public.products;
 drop policy if exists "Allow realtime read on sales" on public.sales;
@@ -270,6 +367,9 @@ alter table public.purchases replica identity full;
 alter table public.expenses replica identity full;
 alter table public.stock_movements replica identity full;
 alter table public.business_settings replica identity full;
+alter table public.employees replica identity full;
+alter table public.salary_payments replica identity full;
+alter table public.tax_records replica identity full;
 
 do $$
 declare
@@ -283,7 +383,10 @@ declare
     'purchases',
     'expenses',
     'stock_movements',
-    'business_settings'
+    'business_settings',
+    'employees',
+    'salary_payments',
+    'tax_records'
   ];
 begin
   foreach tbl in array tables loop
@@ -298,3 +401,7 @@ begin
     end if;
   end loop;
 end $$;
+
+-- Reload PostgREST API schema cache immediately so new tables/columns are visible right away
+notify pgrst, 'reload schema';
+
