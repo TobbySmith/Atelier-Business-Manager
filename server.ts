@@ -1665,6 +1665,27 @@ function validateBusinessData(body: unknown): BusinessData | null {
 async function startServer(): Promise<void> {
   const app = express();
   app.set('trust proxy', 1);
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (
+      typeof origin === 'string' &&
+      (origin === 'https://localhost' ||
+        origin === 'http://localhost' ||
+        origin === 'capacitor://localhost' ||
+        origin.startsWith('http://localhost:') ||
+        origin.startsWith('http://127.0.0.1:'))
+    ) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
   app.use(express.json({ limit: '5mb' }));
 
   const httpServer = http.createServer(app);
@@ -3912,7 +3933,13 @@ async function startServer(): Promise<void> {
 
   app.get('/api/health', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
-    res.json({ ok: true, app: 'atelier-business-manager', mode: isSupabaseEnabled ? 'cloud' : 'standalone-local' });
+    res.json({
+      ok: true,
+      app: 'atelier-business-manager',
+      mode: isSupabaseEnabled ? 'cloud' : 'standalone-local',
+      hasCloudDb: isSupabaseEnabled,
+      realtimeStatus: supabaseRealtimeStatus,
+    });
   });
 
   // Safe non-sensitive DB schema & realtime health diagnostic (no secrets, URLs, or row data)

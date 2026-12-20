@@ -12,6 +12,7 @@
     "main.cjs",
     "preload.cjs",
     "offline.html",
+    "supabase-config.html",
     "package.json",
     "icon.png"
   ],

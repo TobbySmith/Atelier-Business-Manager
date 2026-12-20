@@ -3,6 +3,7 @@ const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
+const https = require('node:https');
 const path = require('node:path');
 
 const DEFAULT_LOCAL_PORT = 45821;
@@ -22,6 +23,112 @@ function getSharedDataDir() {
 
 function getConfigPath() {
   return path.join(app.getPath('userData'), 'server-config.json');
+}
+
+function getSupabaseConfigPath() {
+  return path.join(getSharedDataDir(), 'supabase.json');
+}
+
+function normalizeSupabaseUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function loadSupabaseConfig() {
+  const envUrl = normalizeSupabaseUrl(process.env.SUPABASE_URL);
+  const envKey = typeof process.env.SUPABASE_SERVICE_ROLE_KEY === 'string'
+    ? process.env.SUPABASE_SERVICE_ROLE_KEY.trim()
+    : '';
+  if (envUrl && envKey) {
+    return { url: envUrl, serviceKey: envKey, source: 'env' };
+  }
+  try {
+    const raw = fs.readFileSync(getSupabaseConfigPath(), 'utf-8');
+    const parsed = JSON.parse(raw);
+    const url = normalizeSupabaseUrl(parsed.supabaseUrl);
+    const serviceKey = typeof parsed.supabaseServiceKey === 'string'
+      ? parsed.supabaseServiceKey.trim()
+      : '';
+    if (url && serviceKey) {
+      return { url, serviceKey, source: 'file' };
+    }
+  } catch {
+    // not configured
+  }
+  return { url: '', serviceKey: '', source: 'none' };
+}
+
+function saveSupabaseConfig(url, serviceKey) {
+  const dataDir = getSharedDataDir();
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.writeFileSync(
+    getSupabaseConfigPath(),
+    JSON.stringify({ supabaseUrl: url, supabaseServiceKey: serviceKey }, null, 2),
+    { encoding: 'utf-8', mode: 0o600 }
+  );
+}
+
+function clearSupabaseConfig() {
+  try {
+    fs.unlinkSync(getSupabaseConfigPath());
+  } catch {
+    // ignore
+  }
+}
+
+function testSupabaseConnection(supabaseUrl, serviceKey) {
+  return new Promise((resolve) => {
+    try {
+      const target = new URL('/rest/v1/platform_config?select=id&limit=1', supabaseUrl);
+      const req = https.request(
+        target,
+        {
+          method: 'GET',
+          timeout: 8000,
+          headers: {
+            apikey: serviceKey,
+            Authorization: `Bearer ${serviceKey}`,
+            Accept: 'application/json',
+          },
+        },
+        (res) => {
+          let body = '';
+          res.on('data', (c) => {
+            body += c;
+          });
+          res.on('end', () => {
+            if (res.statusCode && res.statusCode >= 200 && res.statusCode < 300) {
+              resolve({ ok: true });
+            } else if (res.statusCode === 401 || res.statusCode === 403) {
+              resolve({ ok: false, error: 'Authentication failed (HTTP ' + res.statusCode + '). Check your SUPABASE_SERVICE_ROLE_KEY.' });
+            } else if (res.statusCode === 404) {
+              resolve({ ok: false, error: 'Tables not found yet (HTTP 404). Run supabase/schema.sql in your Supabase SQL Editor first.' });
+            } else {
+              resolve({ ok: false, error: 'Supabase returned HTTP ' + res.statusCode + ': ' + body.slice(0, 160) });
+            }
+          });
+        }
+      );
+      req.on('error', (err) => {
+        resolve({ ok: false, error: 'Network error reaching Supabase: ' + err.message });
+      });
+      req.on('timeout', () => {
+        req.destroy();
+        resolve({ ok: false, error: 'Connection to Supabase timed out.' });
+      });
+      req.end();
+    } catch (err) {
+      resolve({ ok: false, error: err instanceof Error ? err.message : 'Invalid Supabase URL.' });
+    }
+  });
 }
 
 function getOrCreateSessionSecret(dataDir) {
@@ -106,13 +213,13 @@ function resolveEmbeddedPaths() {
   return null;
 }
 
-function checkHealth(baseUrl, timeoutMs = 900) {
+function fetchHealth(baseUrl, timeoutMs = 900) {
   return new Promise((resolve) => {
     let settled = false;
-    const done = (ok) => {
+    const done = (val) => {
       if (!settled) {
         settled = true;
-        resolve(ok);
+        resolve(val);
       }
     };
     try {
@@ -122,53 +229,67 @@ function checkHealth(baseUrl, timeoutMs = 900) {
           body += chunk;
         });
         res.on('end', () => {
-          if (res.statusCode !== 200) return done(false);
+          if (res.statusCode !== 200) return done(null);
           try {
             const parsed = JSON.parse(body);
-            done(Boolean(parsed && parsed.ok && parsed.app === 'atelier-business-manager'));
+            if (parsed && parsed.ok && parsed.app === 'atelier-business-manager') {
+              return done(parsed);
+            }
+            done(null);
           } catch {
-            done(false);
+            done(null);
           }
         });
       });
-      req.on('error', () => done(false));
+      req.on('error', () => done(null));
       req.on('timeout', () => {
         req.destroy();
-        done(false);
+        done(null);
       });
     } catch {
-      done(false);
+      done(null);
     }
   });
 }
 
 async function waitForHealth(baseUrl, attempts = 50, delayMs = 200) {
   for (let i = 0; i < attempts; i++) {
-    if (await checkHealth(baseUrl)) return true;
+    const h = await fetchHealth(baseUrl);
+    if (h) return h;
     await new Promise((r) => setTimeout(r, delayMs));
   }
-  return false;
+  return null;
 }
 
 function spawnEmbeddedServer(bundlePath, distDir, port) {
   const dataDir = getSharedDataDir();
   const sessionSecret = getOrCreateSessionSecret(dataDir);
+  const supa = loadSupabaseConfig();
+
+  const childEnv = {
+    ...process.env,
+    ELECTRON_RUN_AS_NODE: '1',
+    NODE_ENV: 'production',
+    PORT: String(port),
+    ATELIER_HOST: '127.0.0.1',
+    ATELIER_DATA_DIR: dataDir,
+    ATELIER_DIST_DIR: distDir,
+    SESSION_SECRET: sessionSecret,
+  };
+  if (supa.url && supa.serviceKey) {
+    childEnv.SUPABASE_URL = supa.url;
+    childEnv.SUPABASE_SERVICE_ROLE_KEY = supa.serviceKey;
+  } else {
+    delete childEnv.SUPABASE_URL;
+    delete childEnv.SUPABASE_SERVICE_ROLE_KEY;
+  }
 
   return new Promise((resolve, reject) => {
     let resolvedUrl = port > 0 ? `http://127.0.0.1:${port}` : null;
     let stderrBuf = '';
 
     const child = spawn(process.execPath, [bundlePath], {
-      env: {
-        ...process.env,
-        ELECTRON_RUN_AS_NODE: '1',
-        NODE_ENV: 'production',
-        PORT: String(port),
-        ATELIER_HOST: '127.0.0.1',
-        ATELIER_DATA_DIR: dataDir,
-        ATELIER_DIST_DIR: distDir,
-        SESSION_SECRET: sessionSecret,
-      },
+      env: childEnv,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -204,7 +325,6 @@ function spawnEmbeddedServer(bundlePath, distDir, port) {
       }
     });
 
-    // Safety timer in case stdout buffering delays the match
     setTimeout(() => {
       if (!settled && resolvedUrl) {
         finish(null, { child, url: resolvedUrl });
@@ -215,13 +335,31 @@ function spawnEmbeddedServer(bundlePath, distDir, port) {
   });
 }
 
+function stopLocalServer() {
+  if (localServerProcess && !localServerProcess.killed) {
+    try {
+      localServerProcess.kill();
+    } catch {
+      // ignore
+    }
+    localServerProcess = null;
+  }
+  activeLocalBaseUrl = null;
+}
+
+async function restartEmbeddedServer() {
+  stopLocalServer();
+  await new Promise((r) => setTimeout(r, 250));
+  return ensureLocalServer();
+}
+
 async function ensureLocalServer() {
-  if (activeLocalBaseUrl && (await checkHealth(activeLocalBaseUrl))) {
+  if (activeLocalBaseUrl && (await fetchHealth(activeLocalBaseUrl))) {
     return activeLocalBaseUrl;
   }
 
   const defaultUrl = `http://127.0.0.1:${DEFAULT_LOCAL_PORT}`;
-  if (await checkHealth(defaultUrl)) {
+  if (await fetchHealth(defaultUrl)) {
     activeLocalBaseUrl = defaultUrl;
     return defaultUrl;
   }
@@ -237,7 +375,6 @@ async function ensureLocalServer() {
   try {
     started = await spawnEmbeddedServer(embedded.bundle, embedded.dist, DEFAULT_LOCAL_PORT);
   } catch {
-    // Fallback to any free local port if 45821 is occupied by another program
     started = await spawnEmbeddedServer(embedded.bundle, embedded.dist, 0);
   }
 
@@ -263,17 +400,6 @@ async function resolveActiveBaseUrl() {
 
 function buildTargetUrl(baseUrl, mode) {
   return mode === 'admin' ? `${baseUrl}/admin` : `${baseUrl}/`;
-}
-
-function stopLocalServer() {
-  if (localServerProcess && !localServerProcess.killed) {
-    try {
-      localServerProcess.kill();
-    } catch {
-      // ignore
-    }
-    localServerProcess = null;
-  }
 }
 
 function getIconPath() {
@@ -408,6 +534,20 @@ function buildMenu() {
         },
         { type: 'separator' },
         {
+          label: 'Connect Supabase Database (Real-Time)',
+          click: () => {
+            const win = BrowserWindow.getFocusedWindow();
+            const cfgFile = path.join(__dirname, 'supabase-config.html');
+            if (win) {
+              void win.loadFile(cfgFile, {
+                query: {
+                  mode: win === adminWindow || IS_ADMIN_APP ? 'admin' : 'company',
+                },
+              });
+            }
+          },
+        },
+        {
           label: 'Open Local Data Folder',
           click: () => {
             const dataDir = getSharedDataDir();
@@ -472,13 +612,15 @@ function buildMenu() {
           label: 'About Atelier Business Manager',
           click: () => {
             const remote = loadCustomRemoteUrl();
+            const supa = loadSupabaseConfig();
             dialog.showMessageBox({
               type: 'info',
               title: 'Atelier Business Manager',
               message: IS_ADMIN_APP ? 'Atelier Admin Console' : 'Atelier Business Manager',
               detail:
                 `Version: ${app.getVersion()}\n` +
-                `Mode: ${remote ? 'Custom Remote Server' : 'Standalone On-Device'}\n` +
+                `Database: ${supa.url ? 'Supabase Cloud (Real-Time)' : 'Local On-Device Storage'}\n` +
+                `Mode: ${remote ? 'Custom Remote Server' : 'Standalone Desktop Engine'}\n` +
                 `Endpoint: ${remote || activeLocalBaseUrl || 'Starting...'}\n` +
                 `Data Folder: ${getSharedDataDir()}`,
             });
@@ -493,6 +635,50 @@ function buildMenu() {
 ipcMain.handle('atelier:get-server-url', () => loadCustomRemoteUrl() || '');
 ipcMain.handle('atelier:set-server-url', (_event, rawUrl) => saveCustomRemoteUrl(rawUrl));
 ipcMain.handle('atelier:reset-local', () => saveCustomRemoteUrl(''));
+ipcMain.handle('atelier:get-supabase-config', () => {
+  const supa = loadSupabaseConfig();
+  return {
+    configured: Boolean(supa.url && supa.serviceKey),
+    url: supa.url,
+    hasKey: Boolean(supa.serviceKey),
+    source: supa.source,
+  };
+});
+ipcMain.handle('atelier:test-and-save-supabase', async (_event, payload) => {
+  const current = loadSupabaseConfig();
+  const cleanUrl = normalizeSupabaseUrl(payload?.supabaseUrl);
+  const rawKey = typeof payload?.supabaseServiceKey === 'string'
+    ? payload.supabaseServiceKey.trim()
+    : '';
+  const keyToUse = rawKey || current.serviceKey;
+
+  if (!cleanUrl) {
+    return { ok: false, error: 'Please enter a valid https:// Supabase project URL.' };
+  }
+  if (!keyToUse) {
+    return { ok: false, error: 'Please paste your Supabase Service Role Key.' };
+  }
+  const check = await testSupabaseConnection(cleanUrl, keyToUse);
+  if (!check.ok) {
+    return check;
+  }
+  saveSupabaseConfig(cleanUrl, keyToUse);
+  try {
+    await restartEmbeddedServer();
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : 'Saved, but failed to restart local engine.' };
+  }
+  return { ok: true, url: cleanUrl };
+});
+ipcMain.handle('atelier:clear-supabase-config', async () => {
+  clearSupabaseConfig();
+  try {
+    await restartEmbeddedServer();
+  } catch {
+    // ignore restart fallback
+  }
+  return { ok: true };
+});
 ipcMain.handle('atelier:open-admin', async () => {
   await openOrFocusAdminWindow();
   return { ok: true };

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Atelier — Connect Supabase Database</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 24px;
+        background: #090909;
+        color: #ffffff;
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      }
+      .card {
+        width: 100%;
+        max-width: 500px;
+        border-radius: 18px;
+        border: 1px solid rgba(212, 175, 55, 0.45);
+        background: #121212;
+        padding: 28px;
+        box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
+      }
+      .badge {
+        display: inline-block;
+        color: #d4af37;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        margin-bottom: 10px;
+      }
+      h1 {
+        margin: 0 0 8px;
+        font-size: 21px;
+      }
+      p {
+        margin: 0 0 18px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: rgba(255, 255, 255, 0.72);
+      }
+      .status {
+        margin-bottom: 16px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: rgba(255, 255, 255, 0.05);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        font-size: 12px;
+        color: rgba(255, 255, 255, 0.85);
+      }
+      .status.connected {
+        border-color: rgba(16, 185, 129, 0.45);
+        background: rgba(16, 185, 129, 0.12);
+        color: #6ee7b7;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 6px;
+        color: rgba(255, 255, 255, 0.9);
+      }
+      input {
+        width: 100%;
+        padding: 11px 12px;
+        border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: #1a1a1a;
+        color: #ffffff;
+        font-family: ui-monospace, SFMono-Regular, monospace;
+        font-size: 12px;
+        margin-bottom: 14px;
+      }
+      input:focus {
+        outline: none;
+        border-color: #d4af37;
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        margin-top: 6px;
+      }
+      button {
+        flex: 1;
+        padding: 11px 14px;
+        border-radius: 10px;
+        border: 1px solid #d4af37;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .primary {
+        background: #d4af37;
+        color: #090909;
+      }
+      .secondary {
+        background: transparent;
+        color: #d4af37;
+      }
+      .danger {
+        background: transparent;
+        border-color: rgba(248, 113, 113, 0.5);
+        color: #f87171;
+      }
+      .msg {
+        margin-top: 12px;
+        font-size: 12px;
+        min-height: 18px;
+        line-height: 1.4;
+      }
+      .err {
+        color: #f87171;
+      }
+      .ok {
+        color: #6ee7b7;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <div class="badge" id="badge">Atelier Desktop</div>
+      <h1>Supabase Real-Time Database</h1>
+      <p>
+        Connect your installed Atelier Business Manager and Admin Console directly to your own Supabase project for live real-time sync across PCs — saved privately on this computer only.
+      </p>
+
+      <div class="status" id="statusBox">Checking current database mode...</div>
+
+      <label for="supabaseUrl">Supabase Project URL</label>
+      <input id="supabaseUrl" type="url" placeholder="https://your-project-id.supabase.co" autocomplete="off" />
+
+      <label for="serviceRoleKey">Supabase Service Role Key (private, stored locally only)</label>
+      <input id="serviceRoleKey" type="password" placeholder="Paste service_role / secret key..." autocomplete="off" />
+
+      <div class="row">
+        <button class="primary" id="saveBtn">Test &amp; Connect Supabase</button>
+        <button class="secondary" id="backBtn">Back to App</button>
+      </div>
+      <div class="row">
+        <button class="danger" id="disconnectBtn">Use Local Storage Only</button>
+      </div>
+
+      <div class="msg" id="msg"></div>
+    </div>
+
+    <script>
+      const params = new URLSearchParams(window.location.search);
+      const mode = params.get('mode') === 'admin' ? 'admin' : 'company';
+      const badge = document.getElementById('badge');
+      const statusBox = document.getElementById('statusBox');
+      const urlInput = document.getElementById('supabaseUrl');
+      const keyInput = document.getElementById('serviceRoleKey');
+      const saveBtn = document.getElementById('saveBtn');
+      const backBtn = document.getElementById('backBtn');
+      const disconnectBtn = document.getElementById('disconnectBtn');
+      const msg = document.getElementById('msg');
+
+      badge.textContent = mode === 'admin' ? 'Atelier Admin Console' : 'Atelier Business Manager';
+
+      function setMsg(text, kind) {
+        msg.textContent = text;
+        msg.className = 'msg ' + (kind || '');
+      }
+
+      async function loadCurrent() {
+        if (!window.atelierDesktop?.getSupabaseConfig) return;
+        const cfg = await window.atelierDesktop.getSupabaseConfig();
+        if (cfg.url) urlInput.value = cfg.url;
+        if (cfg.configured) {
+          statusBox.className = 'status connected';
+          statusBox.textContent = 'Connected to Supabase (' + cfg.url + ') — real-time sync active.';
+          keyInput.placeholder = 'Saved on this PC (leave blank to keep current key)';
+        } else {
+          statusBox.className = 'status';
+          statusBox.textContent = 'Currently using on-device local database only.';
+        }
+      }
+
+      saveBtn.addEventListener('click', async () => {
+        setMsg('Testing connection to Supabase...', '');
+        saveBtn.disabled = true;
+        try {
+          const res = await window.atelierDesktop.testAndSaveSupabase({
+            supabaseUrl: urlInput.value,
+            supabaseServiceKey: keyInput.value,
+          });
+          if (!res.ok) {
+            setMsg(res.error || 'Could not connect to Supabase.', 'err');
+            return;
+          }
+          setMsg('Connected! Restarting local engine with live Supabase sync...', 'ok');
+          setTimeout(() => window.atelierDesktop.navigateTarget(mode), 600);
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+
+      disconnectBtn.addEventListener('click', async () => {
+        setMsg('Switching to on-device local storage...', '');
+        await window.atelierDesktop.clearSupabaseConfig();
+        await window.atelierDesktop.navigateTarget(mode);
+      });
+
+      backBtn.addEventListener('click', () => {
+        void window.atelierDesktop.navigateTarget(mode);
+      });
+
+      void loadCurrent();
+    </script>
+  </body>
+</html>
