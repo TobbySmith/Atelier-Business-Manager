@@ -7,10 +7,16 @@ on:
         description: 'Live HTTPS backend URL (leave default to use current Atelier server)'
         required: false
         default: 'https://ais-pre-tzhulk6ut3bmlxwq652hns-102563743852.europe-west2.run.app'
+      build_windows:
+        description: 'Also rebuild Windows (.exe) installers'
+        required: false
+        type: boolean
+        default: true
 
 jobs:
   build-windows-exe:
     name: Windows Installer (.exe)
+    if: ${{ inputs.build_windows != false }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,7 +76,7 @@ jobs:
         with:
           node-version: 22
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
@@ -91,10 +97,12 @@ jobs:
           VARIANT_CONFIG: ${{ matrix.variant.config }}
         run: |
           mkdir -p mobile/assets
-          cp public/atelier-icon-512.png mobile/assets/icon-only.png
-          cp public/atelier-icon-512.png mobile/assets/icon-foreground.png
-          cp public/atelier-icon-512.png mobile/assets/splash.png
-          cp "mobile/${VARIANT_CONFIG}" mobile/capacitor.config.json
+          cp -f public/atelier-icon-512.png mobile/assets/icon-only.png
+          cp -f public/atelier-icon-512.png mobile/assets/icon-foreground.png
+          cp -f public/atelier-icon-512.png mobile/assets/splash.png
+          if [ "${VARIANT_CONFIG}" != "capacitor.config.json" ]; then
+            cp -f "mobile/${VARIANT_CONFIG}" mobile/capacitor.config.json
+          fi
           if [ -n "${INPUT_SERVER_URL}" ]; then
             node -e "
               const fs = require('fs');
@@ -102,6 +110,7 @@ jobs:
               const cfg = JSON.parse(fs.readFileSync('mobile/capacitor.config.json', 'utf8'));
               const suffix = process.env.VARIANT_NAME === 'admin' ? '/admin' : '/';
               cfg.server.url = cleanUrl + suffix;
+              if (!Array.isArray(cfg.server.allowNavigation)) cfg.server.allowNavigation = [];
               const host = new URL(cleanUrl).host;
               if (!cfg.server.allowNavigation.includes(host)) cfg.server.allowNavigation.push(host);
               fs.writeFileSync('mobile/capacitor.config.json', JSON.stringify(cfg, null, 2));
@@ -117,6 +126,9 @@ jobs:
           npx cap add android
           npx capacitor-assets generate --android --iconBackgroundColor "#090909" --splashBackgroundColor "#090909" || true
           npx cap sync android
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            echo "sdk.dir=${ANDROID_HOME}" > android/local.properties
+          fi
           cd android
           chmod +x ./gradlew
           ./gradlew assembleDebug --no-daemon
