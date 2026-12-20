@@ -37,9 +37,12 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
-          npm install --no-audit --no-fund
+          npm install --legacy-peer-deps --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
-          npx esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx --no-install esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path "electron/dist") { Remove-Item -Recurse -Force "electron/dist" }
           Copy-Item -Recurse -Force "dist" "electron/dist"
           Copy-Item -Force "public/atelier-icon-512.png" "electron/icon.png"
@@ -75,9 +78,12 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
-          npm install --no-audit --no-fund
+          npm install --legacy-peer-deps --no-audit --no-fund
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm run build
-          npx esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npx --no-install esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path "electron/dist") { Remove-Item -Recurse -Force "electron/dist" }
           Copy-Item -Recurse -Force "dist" "electron/dist"
           Copy-Item -Force "public/atelier-icon-512.png" "electron/icon.png"
@@ -126,7 +132,7 @@ jobs:
           VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
         run: |
-          npm install --no-audit --no-fund
+          npm install --legacy-peer-deps --no-audit --no-fund
           npm run build
           rm -rf mobile/www
           mkdir -p mobile/www

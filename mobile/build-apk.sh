@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 echo "Building standalone Atelier web bundle (dist/)..."
 (
   cd ..
-  npm install --no-audit --no-fund
+  npm install --legacy-peer-deps --no-audit --no-fund
   npm run build
 )
 

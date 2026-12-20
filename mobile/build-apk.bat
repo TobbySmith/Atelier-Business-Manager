@@ -3,7 +3,7 @@ setlocal
 cd /d "%~dp0\.."
 
 echo Building standalone Atelier web bundle (dist/)...
-call npm install --no-audit --no-fund
+call npm install --legacy-peer-deps --no-audit --no-fund
 if errorlevel 1 exit /b 1
 call npm run build
 if errorlevel 1 exit /b 1

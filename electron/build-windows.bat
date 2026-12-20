@@ -3,13 +3,13 @@ setlocal
 cd /d "%~dp0\.."
 
 echo Building Atelier web bundle (dist/)...
-call npm install --no-audit --no-fund
+call npm install --legacy-peer-deps --no-audit --no-fund
 if errorlevel 1 exit /b 1
 call npm run build
 if errorlevel 1 exit /b 1
 
 echo Bundling standalone local backend (electron\server-bundle.mjs)...
-call npx esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+call npx --no-install esbuild server.ts --bundle --platform=node --target=node22 --format=esm --outfile=electron/server-bundle.mjs --external:vite --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
 if errorlevel 1 exit /b 1
 
 echo Copying compiled web assets into electron\dist...
