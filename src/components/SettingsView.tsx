@@ -27,7 +27,6 @@ import {
 } from '../utils/csvExport';
 import { exportBackupJson, parseBackupJson, SYSTEM_LOGO_URL } from '../utils/storage';
 import { ConfirmModal } from './ConfirmModal';
-import { PWAInstallButton } from './PWAInstallButton';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -753,19 +752,6 @@ export const SettingsView: React.FC = () => {
                     Cancel Subscription
                   </button>
                 )}
-            </div>
-          </div>
-
-          {/* Desktop & Offline App Installation */}
-          <div className="rounded-2xl border border-[#D4AF37]/45 bg-[#FFFFFF] dark:bg-[#121212] p-6 space-y-3">
-            <h2 className="text-base font-semibold text-[#090909] dark:text-[#FFFFFF]">
-              Install on Computer & Offline Access
-            </h2>
-            <p className="text-xs text-[#090909]/65 dark:text-[#FFFFFF]/65 leading-relaxed">
-              Install Atelier Business Manager as a standalone desktop application on Windows, macOS, or Linux. Once installed, it opens in its own window and continues working offline with your saved browser data.
-            </p>
-            <div className="pt-1">
-              <PWAInstallButton variant="card" />
             </div>
           </div>
 

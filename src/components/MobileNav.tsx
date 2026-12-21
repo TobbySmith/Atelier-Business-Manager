@@ -3,7 +3,6 @@ import { CreditCard, Lock, Menu, Moon, RefreshCw, Sun, X } from 'lucide-react';
 import { useBusiness } from '../context/BusinessContext';
 import { NAV_ITEMS } from './Sidebar';
 import { NavSection } from '../types/business';
-import { PWAInstallButton } from './PWAInstallButton';
 import { SYSTEM_LOGO_URL } from '../utils/storage';
 
 const MOBILE_QUICK_IDS: NavSection[] = [
@@ -214,7 +213,6 @@ export const MobileNav: React.FC = () => {
                   </span>
                 </button>
               </div>
-              <PWAInstallButton variant="sidebar" />
               <button
                 type="button"
                 onClick={() => {

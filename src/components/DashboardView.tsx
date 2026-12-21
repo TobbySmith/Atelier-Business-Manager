@@ -24,7 +24,6 @@ import {
   Sun,
 } from 'lucide-react';
 import { useBusiness } from '../context/BusinessContext';
-import { PWAInstallButton } from './PWAInstallButton';
 import { RwandaInflationPanel } from './RwandaInflationPanel';
 import { DateFilterPreset } from '../types/business';
 import {
@@ -290,8 +289,6 @@ export const DashboardView: React.FC = () => {
               />
             </div>
           )}
-
-          <PWAInstallButton variant="header" />
 
           {/* Synced Dark / Light Mode Toggle Switch */}
           <button

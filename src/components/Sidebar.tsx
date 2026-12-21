@@ -20,7 +20,6 @@ import {
 } from 'lucide-react';
 import { NavSection } from '../types/business';
 import { useBusiness } from '../context/BusinessContext';
-import { PWAInstallButton } from './PWAInstallButton';
 import { SYSTEM_LOGO_URL } from '../utils/storage';
 
 export const NAV_ITEMS: { id: NavSection; label: string; icon: React.FC<{ className?: string }> }[] = [
@@ -197,7 +196,6 @@ export const Sidebar: React.FC = () => {
           </button>
         </div>
 
-        <PWAInstallButton variant="sidebar" />
         <button
           type="button"
           onClick={lockApp}
