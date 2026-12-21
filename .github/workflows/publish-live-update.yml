@@ -1,0 +1,71 @@
+name: Publish Live Auto-Update Bundle (Windows OTA)
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-live-ota
+  cancel-in-progress: true
+
+jobs:
+  publish-ota:
+    name: Build & Publish Live OTA Update
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build web app, local backend bundle & OTA archive
+        env:
+          VITE_SUPABASE_URL: ${{ secrets.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_ANON_KEY: ${{ secrets.VITE_SUPABASE_ANON_KEY }}
+          GITHUB_SHA: ${{ github.sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          npm install --legacy-peer-deps --no-audit --no-fund
+          if [ ! -f "node_modules/react-is/package.json" ]; then
+            npm install --no-save --legacy-peer-deps react-is@^19.3.1
+          fi
+          npm run build
+          npx --no-install esbuild server.ts \
+            --bundle \
+            --platform=node \
+            --target=node22 \
+            --format=esm \
+            --outfile=electron/server-bundle.mjs \
+            --external:vite \
+            --banner:js="import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);"
+          node scripts/build-ota-bundle.mjs
+
+      - name: Publish rolling latest-live GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="latest-live"
+          SHORT_SHA="${GITHUB_SHA:0:7}"
+          NOTES="Automatic live update bundle built from commit ${SHORT_SHA}. Installed Atelier Windows desktop apps (Company & Admin Console) download and apply this automatically without re-running installers."
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              ota-release/atelier-ota-bundle.json.gz \
+              ota-release/update-manifest.json \
+              --clobber
+            gh release edit "$TAG" \
+              --title "Atelier Live Update (${SHORT_SHA})" \
+              --notes "$NOTES"
+          else
+            gh release create "$TAG" \
+              ota-release/atelier-ota-bundle.json.gz \
+              ota-release/update-manifest.json \
+              --title "Atelier Live Update (${SHORT_SHA})" \
+              --notes "$NOTES" \
+              --latest
+          fi

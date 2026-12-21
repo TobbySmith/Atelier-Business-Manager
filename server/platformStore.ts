@@ -432,7 +432,7 @@ export class PlatformStore {
         ]);
 
         if (!cfgRes.error && !compRes.error && !payRes.error) {
-          const companies: StoredCompanyRecord[] = (compRes.data || []).map((r) => ({
+          let companies: StoredCompanyRecord[] = (compRes.data || []).map((r) => ({
             id: String(r.id),
             name: String(r.name),
             ownerEmail: String(r.owner_email || ''),
@@ -454,7 +454,7 @@ export class PlatformStore {
             notes: r.notes ? String(r.notes) : undefined,
           }));
 
-          const payments: SubscriptionPayment[] = (payRes.data || []).map((r) => ({
+          let payments: SubscriptionPayment[] = (payRes.data || []).map((r) => ({
             id: String(r.id),
             companyId: String(r.company_id),
             companyName: String(r.company_name),
@@ -474,6 +474,20 @@ export class PlatformStore {
             verifiedBy: r.verified_by ? String(r.verified_by) : undefined,
             notes: r.notes ? String(r.notes) : undefined,
           }));
+
+          // One-time cleanup: delete legacy seeded 'rafotech' row from platform_companies (cascades only its subscription_payments)
+          if (companies.some((c) => c.id === DEFAULT_ACTIVE_COMPANY_ID)) {
+            const { error: delLegacyErr } = await this.supabase
+              .from('platform_companies')
+              .delete()
+              .eq('id', DEFAULT_ACTIVE_COMPANY_ID);
+            if (!delLegacyErr) {
+              companies = companies.filter((c) => c.id !== DEFAULT_ACTIVE_COMPANY_ID);
+              payments = payments.filter((p) => p.companyId !== DEFAULT_ACTIVE_COMPANY_ID);
+            } else {
+              console.warn('Could not delete legacy rafotech row from Supabase:', delLegacyErr.message);
+            }
+          }
 
           const cfgRow = cfgRes.data;
           const config: PlatformConfig = cfgRow
@@ -509,6 +523,14 @@ export class PlatformStore {
     if (existing && Array.isArray(existing.companies) && existing.config) {
       if (!Array.isArray(existing.payments)) {
         existing.payments = [];
+      }
+      const hadLegacy =
+        existing.companies.some((c) => c.id === DEFAULT_ACTIVE_COMPANY_ID) ||
+        existing.payments.some((p) => p.companyId === DEFAULT_ACTIVE_COMPANY_ID);
+      if (hadLegacy) {
+        existing.companies = existing.companies.filter((c) => c.id !== DEFAULT_ACTIVE_COMPANY_ID);
+        existing.payments = existing.payments.filter((p) => p.companyId !== DEFAULT_ACTIVE_COMPANY_ID);
+        writeJsonAtomic(this.filePath, existing);
       }
       if (!Number.isFinite(existing.config.sixMonthPriceRwf) || existing.config.sixMonthPriceRwf <= 0) {
         existing.config.sixMonthPriceRwf = DEFAULT_SIX_MONTH_PRICE_RWF;

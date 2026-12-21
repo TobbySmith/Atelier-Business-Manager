@@ -16,6 +16,8 @@ echo Copying compiled web assets into electron\dist...
 if exist "electron\dist" rmdir /S /Q "electron\dist"
 xcopy /E /I /Y "dist" "electron\dist\" >nul
 copy /Y "public\atelier-icon-512.png" "electron\icon.png" >nul
+call node scripts\build-ota-bundle.mjs --build-meta-only
+if errorlevel 1 exit /b 1
 
 cd /d "%~dp0"
 echo Installing Electron Builder dependencies...

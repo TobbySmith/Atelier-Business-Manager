@@ -6,6 +6,7 @@ import { AdminDashboardView } from './components/AdminDashboardView';
 import { AdminLoginScreen } from './components/AdminLoginScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
 
 const AdminShell: React.FC = () => {
   const {
@@ -54,6 +55,7 @@ const AdminShell: React.FC = () => {
         <AdminLoginScreen />
         {toastBanner}
         <OfflineIndicator />
+        <DesktopUpdateBanner />
       </>
     );
   }
@@ -112,6 +114,7 @@ const AdminShell: React.FC = () => {
 
       {toastBanner}
       <OfflineIndicator />
+      <DesktopUpdateBanner />
     </div>
   );
 };

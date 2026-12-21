@@ -5,8 +5,12 @@ const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
 const path = require('node:path');
+const zlib = require('node:zlib');
 
 const DEFAULT_LOCAL_PORT = 45821;
+const DEFAULT_OTA_MANIFEST_URL =
+  'https://github.com/TobbySmith/Atelier-Business-Manager/releases/download/latest-live/update-manifest.json';
+const OTA_POLL_INTERVAL_MS = 60 * 1000;
 const pkg = require('./package.json');
 const IS_ADMIN_APP =
   process.argv.includes('--admin') || pkg.atelierMode === 'admin';
@@ -16,6 +20,21 @@ let adminWindow = null;
 let localServerProcess = null;
 let activeLocalBaseUrl = null;
 let activeServerOrigin = null;
+let activeRunningOtaCommit = null;
+let otaCheckInFlight = false;
+let otaPollTimer = null;
+let otaState = {
+  status: 'idle',
+  currentVersion: pkg.version || '2.0.0',
+  currentCommit: '',
+  currentBuiltAt: '',
+  source: 'bundled',
+  availableVersion: null,
+  availableCommit: null,
+  availableBuiltAt: null,
+  lastCheckedAt: null,
+  error: null,
+};
 
 function getSharedDataDir() {
   return path.join(app.getPath('appData'), 'AtelierBusinessManager', 'data');
@@ -221,7 +240,430 @@ function saveCustomRemoteUrl(url) {
   return { ok: true, mode: 'remote', serverUrl: safe };
 }
 
+function getOtaRootDir() {
+  return path.join(getSharedDataDir(), 'ota');
+}
+
+function getOtaReleasesDir() {
+  return path.join(getOtaRootDir(), 'releases');
+}
+
+function getOtaActiveManifestPath() {
+  return path.join(getOtaRootDir(), 'active-manifest.json');
+}
+
+function getOtaFailedCommitsPath() {
+  return path.join(getOtaRootDir(), 'failed-commits.json');
+}
+
+function getOtaManifestUrl() {
+  if (typeof process.env.ATELIER_UPDATE_MANIFEST_URL === 'string') {
+    const u = normalizeSupabaseUrl(process.env.ATELIER_UPDATE_MANIFEST_URL);
+    if (u) return process.env.ATELIER_UPDATE_MANIFEST_URL.trim();
+  }
+  try {
+    const raw = fs.readFileSync(path.join(getSharedDataDir(), 'ota-config.json'), 'utf-8');
+    const parsed = JSON.parse(raw);
+    if (typeof parsed.manifestUrl === 'string' && parsed.manifestUrl.startsWith('https://')) {
+      return parsed.manifestUrl.trim();
+    }
+  } catch {
+    // use default GitHub Release URL
+  }
+  return DEFAULT_OTA_MANIFEST_URL;
+}
+
+function readJsonSafe(filePath, fallback = null) {
+  try {
+    if (!fs.existsSync(filePath)) return fallback;
+    return JSON.parse(fs.readFileSync(filePath, 'utf-8'));
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonSafe(filePath, data) {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
+  fs.renameSync(tmp, filePath);
+}
+
+function getFailedOtaCommits() {
+  const arr = readJsonSafe(getOtaFailedCommitsPath(), []);
+  return Array.isArray(arr) ? arr : [];
+}
+
+function markOtaCommitFailed(commit) {
+  if (!commit) return;
+  const list = getFailedOtaCommits();
+  if (!list.includes(commit)) {
+    list.push(commit);
+    writeJsonSafe(getOtaFailedCommitsPath(), list.slice(-20));
+  }
+}
+
+function readBakedBuildMeta() {
+  const candidates = [
+    path.join(process.resourcesPath || '', 'app-build.json'),
+    path.join(__dirname, 'app-build.json'),
+  ];
+  for (const p of candidates) {
+    const meta = readJsonSafe(p, null);
+    if (meta && typeof meta === 'object') {
+      return {
+        version: String(meta.version || pkg.version || '2.0.0'),
+        commit: String(meta.commit || ''),
+        shortCommit: String(meta.shortCommit || String(meta.commit || '').slice(0, 7)),
+        builtAt: String(meta.builtAt || ''),
+        builtAtMs: Number(meta.builtAtMs || 0),
+      };
+    }
+  }
+  return {
+    version: String(pkg.version || '2.0.0'),
+    commit: '',
+    shortCommit: '',
+    builtAt: '',
+    builtAtMs: 0,
+  };
+}
+
+function readValidActiveOta() {
+  const manifest = readJsonSafe(getOtaActiveManifestPath(), null);
+  if (!manifest || !manifest.dir || !manifest.commit) return null;
+  if (getFailedOtaCommits().includes(manifest.commit)) return null;
+  const bundle = path.join(manifest.dir, 'server-bundle.mjs');
+  const dist = path.join(manifest.dir, 'dist');
+  const indexHtml = path.join(dist, 'index.html');
+  const adminHtml = path.join(dist, 'admin.html');
+  if (
+    fs.existsSync(bundle) &&
+    fs.existsSync(dist) &&
+    fs.existsSync(indexHtml) &&
+    fs.existsSync(adminHtml)
+  ) {
+    return { manifest, bundle, dist };
+  }
+  return null;
+}
+
+function broadcastOtaState(patch) {
+  otaState = { ...otaState, ...patch };
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed()) {
+      try {
+        w.webContents.send('atelier:update-state', otaState);
+      } catch {
+        // window closing
+      }
+    }
+  }
+}
+
+function httpsGetBuffer(url, maxRedirects = 6, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        timeout: timeoutMs,
+        headers: {
+          'User-Agent': `Atelier-Desktop/${pkg.version || '2.0.0'}`,
+          'Cache-Control': 'no-cache',
+          Pragma: 'no-cache',
+        },
+      },
+      (res) => {
+        const status = res.statusCode || 0;
+        if (
+          [301, 302, 303, 307, 308].includes(status) &&
+          res.headers.location &&
+          maxRedirects > 0
+        ) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, url).toString();
+          if (!nextUrl.startsWith('https://')) {
+            return reject(new Error('Refusing insecure redirect target.'));
+          }
+          return resolve(httpsGetBuffer(nextUrl, maxRedirects - 1, timeoutMs));
+        }
+        if (status < 200 || status >= 300) {
+          res.resume();
+          const err = new Error(`HTTP ${status} fetching update`);
+          err.statusCode = status;
+          return reject(err);
+        }
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => resolve(Buffer.concat(chunks)));
+        res.on('error', reject);
+      }
+    );
+    req.on('error', reject);
+    req.on('timeout', () => {
+      req.destroy();
+      reject(new Error('Timed out checking for live updates.'));
+    });
+  });
+}
+
+function pruneOldOtaReleases(keepCommit) {
+  try {
+    const releasesDir = getOtaReleasesDir();
+    if (!fs.existsSync(releasesDir)) return;
+    const dirs = fs
+      .readdirSync(releasesDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => ({
+        name: d.name,
+        full: path.join(releasesDir, d.name),
+        mtime: fs.statSync(path.join(releasesDir, d.name)).mtimeMs,
+      }))
+      .sort((a, b) => b.mtime - a.mtime);
+    for (let i = 2; i < dirs.length; i++) {
+      if (keepCommit && dirs[i].name.includes(keepCommit.slice(0, 7))) continue;
+      try {
+        fs.rmSync(dirs[i].full, { recursive: true, force: true });
+      } catch {
+        // ignore busy dir on Windows
+      }
+    }
+  } catch {
+    // non-fatal cleanup
+  }
+}
+
+function extractVerifiedOtaBundle(gzBuffer, manifest) {
+  const actualSha = crypto.createHash('sha256').update(gzBuffer).digest('hex');
+  if (manifest.bundleSha256 && actualSha.toLowerCase() !== String(manifest.bundleSha256).toLowerCase()) {
+    throw new Error('Update integrity check failed (SHA-256 mismatch).');
+  }
+  const decoded = zlib.gunzipSync(gzBuffer).toString('utf-8');
+  const payload = JSON.parse(decoded);
+  if (!payload || !payload.files || typeof payload.files !== 'object') {
+    throw new Error('Invalid OTA update bundle structure.');
+  }
+  if (!payload.files['server-bundle.mjs'] || !payload.files['dist/index.html'] || !payload.files['dist/admin.html']) {
+    throw new Error('OTA bundle is missing required application files.');
+  }
+
+  const safeFolderName = String(manifest.shortCommit || manifest.commit || Date.now()).replace(/[^a-zA-Z0-9._-]/g, '');
+  const releasesDir = getOtaReleasesDir();
+  fs.mkdirSync(releasesDir, { recursive: true });
+  const stageDir = path.join(releasesDir, `.stage-${safeFolderName}-${Date.now()}`);
+  const finalDir = path.join(releasesDir, `${safeFolderName}-${Number(manifest.builtAtMs || Date.now())}`);
+  fs.mkdirSync(stageDir, { recursive: true });
+
+  const resolvedStage = path.resolve(stageDir);
+  for (const [relPath, b64] of Object.entries(payload.files)) {
+    const cleanRel = String(relPath).replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!cleanRel || cleanRel.includes('..') || cleanRel.includes(':')) {
+      throw new Error(`Unsafe file path in update bundle: ${cleanRel}`);
+    }
+    const targetPath = path.resolve(stageDir, cleanRel);
+    if (!targetPath.startsWith(resolvedStage + path.sep)) {
+      throw new Error(`Blocked path traversal in update bundle: ${cleanRel}`);
+    }
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+    fs.writeFileSync(targetPath, Buffer.from(String(b64), 'base64'));
+  }
+
+  if (fs.existsSync(finalDir)) {
+    fs.rmSync(finalDir, { recursive: true, force: true });
+  }
+  fs.renameSync(stageDir, finalDir);
+
+  const savedManifest = {
+    version: String(manifest.version || payload.version || pkg.version || '2.0.0'),
+    commit: String(manifest.commit || payload.commit || ''),
+    shortCommit: String(manifest.shortCommit || payload.shortCommit || ''),
+    builtAt: String(manifest.builtAt || payload.builtAt || new Date().toISOString()),
+    builtAtMs: Number(manifest.builtAtMs || payload.builtAtMs || Date.now()),
+    sha256: actualSha,
+    dir: finalDir,
+  };
+  writeJsonSafe(getOtaActiveManifestPath(), savedManifest);
+  pruneOldOtaReleases(savedManifest.commit);
+  return savedManifest;
+}
+
+function getEffectiveBuildInfo() {
+  const baked = readBakedBuildMeta();
+  const ota = readValidActiveOta();
+  if (ota && Number(ota.manifest.builtAtMs || 0) >= Number(baked.builtAtMs || 0)) {
+    return {
+      source: 'ota',
+      version: ota.manifest.version,
+      commit: ota.manifest.commit,
+      shortCommit: ota.manifest.shortCommit,
+      builtAt: ota.manifest.builtAt,
+      builtAtMs: Number(ota.manifest.builtAtMs || 0),
+    };
+  }
+  return {
+    source: 'bundled',
+    version: baked.version,
+    commit: baked.commit,
+    shortCommit: baked.shortCommit,
+    builtAt: baked.builtAt,
+    builtAtMs: Number(baked.builtAtMs || 0),
+  };
+}
+
+async function checkForLiveUpdates({ manual = false } = {}) {
+  if (otaCheckInFlight) return otaState;
+  otaCheckInFlight = true;
+  const current = getEffectiveBuildInfo();
+  const nowIso = new Date().toISOString();
+
+  if (manual) {
+    broadcastOtaState({
+      status: 'checking',
+      currentVersion: current.version,
+      currentCommit: current.shortCommit,
+      currentBuiltAt: current.builtAt,
+      source: current.source,
+      error: null,
+    });
+  }
+
+  try {
+    const manifestUrl = `${getOtaManifestUrl()}?t=${Date.now()}`;
+    const rawBuf = await httpsGetBuffer(manifestUrl, 6, 15000);
+    const remote = JSON.parse(rawBuf.toString('utf-8'));
+
+    if (!remote || !remote.bundleUrl || !remote.commit) {
+      broadcastOtaState({
+        status: 'up_to_date',
+        currentVersion: current.version,
+        currentCommit: current.shortCommit,
+        currentBuiltAt: current.builtAt,
+        source: current.source,
+        lastCheckedAt: nowIso,
+        error: null,
+      });
+      return otaState;
+    }
+
+    const remoteMs = Number(remote.builtAtMs || 0);
+    const currentMs = Number(current.builtAtMs || 0);
+    const isSameCommit =
+      current.commit && remote.commit && String(remote.commit).toLowerCase() === String(current.commit).toLowerCase();
+    const isAlreadyStaged =
+      otaState.status === 'ready' &&
+      otaState.availableCommit &&
+      String(otaState.availableCommit).toLowerCase() === String(remote.shortCommit || remote.commit).toLowerCase();
+    const isFailed = getFailedOtaCommits().includes(remote.commit);
+
+    if (isSameCommit || (currentMs > 0 && remoteMs > 0 && remoteMs <= currentMs) || isFailed) {
+      broadcastOtaState({
+        status: 'up_to_date',
+        currentVersion: current.version,
+        currentCommit: current.shortCommit,
+        currentBuiltAt: current.builtAt,
+        source: current.source,
+        availableVersion: null,
+        availableCommit: null,
+        availableBuiltAt: null,
+        lastCheckedAt: nowIso,
+        error: null,
+      });
+      return otaState;
+    }
+
+    if (isAlreadyStaged) {
+      broadcastOtaState({ lastCheckedAt: nowIso });
+      return otaState;
+    }
+
+    broadcastOtaState({
+      status: 'downloading',
+      availableVersion: String(remote.version || current.version),
+      availableCommit: String(remote.shortCommit || String(remote.commit).slice(0, 7)),
+      availableBuiltAt: String(remote.builtAt || ''),
+      lastCheckedAt: nowIso,
+      error: null,
+    });
+
+    const bundleUrl = `${remote.bundleUrl}${remote.bundleUrl.includes('?') ? '&' : '?'}t=${Date.now()}`;
+    const gzBuffer = await httpsGetBuffer(bundleUrl, 6, 90000);
+    const saved = extractVerifiedOtaBundle(gzBuffer, remote);
+
+    broadcastOtaState({
+      status: 'ready',
+      availableVersion: saved.version,
+      availableCommit: saved.shortCommit,
+      availableBuiltAt: saved.builtAt,
+      lastCheckedAt: new Date().toISOString(),
+      error: null,
+    });
+    return otaState;
+  } catch (err) {
+    const status = err && typeof err === 'object' ? err.statusCode : 0;
+    const msg =
+      status === 404
+        ? 'No published live update found yet. Push to GitHub main to publish the first live update.'
+        : err instanceof Error
+          ? err.message
+          : 'Could not check for live updates.';
+    broadcastOtaState({
+      status: manual ? 'error' : otaState.status === 'ready' ? 'ready' : 'idle',
+      currentVersion: current.version,
+      currentCommit: current.shortCommit,
+      currentBuiltAt: current.builtAt,
+      source: current.source,
+      lastCheckedAt: nowIso,
+      error: manual ? msg : null,
+    });
+    return otaState;
+  } finally {
+    otaCheckInFlight = false;
+  }
+}
+
+async function applyDownloadedOtaUpdate() {
+  try {
+    const ota = readValidActiveOta();
+    if (!ota) {
+      return { ok: false, error: 'No verified live update is ready to apply.' };
+    }
+    const ownedServer = Boolean(localServerProcess);
+    if (ownedServer) {
+      await restartEmbeddedServer();
+    }
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (!w.isDestroyed()) {
+        w.webContents.reloadIgnoringCache();
+      }
+    }
+    const info = getEffectiveBuildInfo();
+    broadcastOtaState({
+      status: 'up_to_date',
+      currentVersion: info.version,
+      currentCommit: info.shortCommit,
+      currentBuiltAt: info.builtAt,
+      source: info.source,
+      availableVersion: null,
+      availableCommit: null,
+      availableBuiltAt: null,
+      error: null,
+    });
+    return { ok: true, reloaded: true, version: info.version, commit: info.shortCommit };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to apply live update.',
+    };
+  }
+}
+
 function resolveEmbeddedPaths() {
+  const baked = readBakedBuildMeta();
+  const ota = readValidActiveOta();
+  if (ota && Number(ota.manifest.builtAtMs || 0) >= Number(baked.builtAtMs || 0)) {
+    return { bundle: ota.bundle, dist: ota.dist, source: 'ota', commit: ota.manifest.commit };
+  }
+
   const candidates = [
     {
       bundle: path.join(process.resourcesPath || '', 'server-bundle.mjs'),
@@ -234,7 +676,7 @@ function resolveEmbeddedPaths() {
   ];
   for (const c of candidates) {
     if (c.bundle && fs.existsSync(c.bundle) && fs.existsSync(c.dist)) {
-      return c;
+      return { ...c, source: 'bundled', commit: baked.commit };
     }
   }
   return null;
@@ -399,17 +841,51 @@ async function ensureLocalServer() {
   }
 
   let started;
+  let usedSource = embedded.source;
+  let usedCommit = embedded.commit;
   try {
     started = await spawnEmbeddedServer(embedded.bundle, embedded.dist, DEFAULT_LOCAL_PORT);
   } catch {
-    started = await spawnEmbeddedServer(embedded.bundle, embedded.dist, 0);
+    try {
+      started = await spawnEmbeddedServer(embedded.bundle, embedded.dist, 0);
+    } catch (otaErr) {
+      if (embedded.source === 'ota' && embedded.commit) {
+        markOtaCommitFailed(embedded.commit);
+        const fallback = resolveEmbeddedPaths();
+        if (fallback && fallback.source === 'bundled') {
+          started = await spawnEmbeddedServer(fallback.bundle, fallback.dist, 0);
+          usedSource = 'bundled';
+          usedCommit = fallback.commit;
+        } else {
+          throw otaErr;
+        }
+      } else {
+        throw otaErr;
+      }
+    }
   }
 
   localServerProcess = started.child;
   const ready = await waitForHealth(started.url);
   if (!ready) {
+    stopLocalServer();
+    if (usedSource === 'ota' && usedCommit) {
+      markOtaCommitFailed(usedCommit);
+      const fallback = resolveEmbeddedPaths();
+      if (fallback && fallback.source === 'bundled') {
+        const recovered = await spawnEmbeddedServer(fallback.bundle, fallback.dist, 0);
+        localServerProcess = recovered.child;
+        const recoveredReady = await waitForHealth(recovered.url);
+        if (recoveredReady) {
+          activeLocalBaseUrl = recovered.url;
+          activeRunningOtaCommit = null;
+          return recovered.url;
+        }
+      }
+    }
     throw new Error(`Embedded server did not become ready at ${started.url}`);
   }
+  activeRunningOtaCommit = usedSource === 'ota' ? usedCommit : null;
   activeLocalBaseUrl = started.url;
   return started.url;
 }
@@ -636,16 +1112,52 @@ function buildMenu() {
       label: 'Help',
       submenu: [
         {
+          label: 'Check for Live Updates Now',
+          click: async () => {
+            const win = BrowserWindow.getFocusedWindow();
+            const res = await checkForLiveUpdates({ manual: true });
+            if (res.status === 'ready') {
+              const choice = await dialog.showMessageBox(win || undefined, {
+                type: 'info',
+                title: 'Live Update Ready',
+                message: `Atelier update v${res.availableVersion} (${res.availableCommit}) is downloaded and verified.`,
+                detail: 'Click "Update & Reload" to apply it immediately without re-running the installer.',
+                buttons: ['Update & Reload', 'Later'],
+                defaultId: 0,
+              });
+              if (choice.response === 0) {
+                await applyDownloadedOtaUpdate();
+              }
+            } else if (res.status === 'up_to_date') {
+              dialog.showMessageBox(win || undefined, {
+                type: 'info',
+                title: 'Up to Date',
+                message: 'You are already running the latest version.',
+                detail: `Build: v${res.currentVersion}${res.currentCommit ? ' (' + res.currentCommit + ')' : ''}\nSource: ${res.source === 'ota' ? 'Live OTA Update' : 'Installed Release'}`,
+              });
+            } else if (res.status === 'error') {
+              dialog.showMessageBox(win || undefined, {
+                type: 'warning',
+                title: 'Update Check',
+                message: 'Could not download live updates right now.',
+                detail: res.error || 'Check your internet connection and confirm the GitHub release exists.',
+              });
+            }
+          },
+        },
+        {
           label: 'About Atelier Business Manager',
           click: () => {
             const remote = loadCustomRemoteUrl();
             const supa = loadSupabaseConfig();
+            const info = getEffectiveBuildInfo();
             dialog.showMessageBox({
               type: 'info',
               title: 'Atelier Business Manager',
               message: IS_ADMIN_APP ? 'Atelier Admin Console' : 'Atelier Business Manager',
               detail:
-                `Version: ${app.getVersion()}\n` +
+                `Version: ${info.version}${info.shortCommit ? ' (' + info.shortCommit + ')' : ''}\n` +
+                `Build Source: ${info.source === 'ota' ? 'Live OTA Update (auto-updated)' : 'Installed Release'}\n` +
                 `Database: ${supa.url ? 'Supabase Cloud (Real-Time)' : 'Local On-Device Storage'}\n` +
                 `Mode: ${remote ? 'Custom Remote Server' : 'Standalone Desktop Engine'}\n` +
                 `Endpoint: ${remote || activeLocalBaseUrl || 'Starting...'}\n` +
@@ -734,6 +1246,18 @@ ipcMain.handle('atelier:navigate-target', async (event, mode) => {
   void win.loadURL(buildTargetUrl(baseUrl, resolvedMode));
   return { ok: true };
 });
+ipcMain.handle('atelier:get-update-state', () => {
+  const info = getEffectiveBuildInfo();
+  return {
+    ...otaState,
+    currentVersion: info.version,
+    currentCommit: info.shortCommit,
+    currentBuiltAt: info.builtAt,
+    source: info.source,
+  };
+});
+ipcMain.handle('atelier:check-for-updates', () => checkForLiveUpdates({ manual: true }));
+ipcMain.handle('atelier:apply-update-now', () => applyDownloadedOtaUpdate());
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
@@ -748,12 +1272,29 @@ if (!gotLock) {
   });
 
   app.whenReady().then(async () => {
+    const info = getEffectiveBuildInfo();
+    otaState = {
+      ...otaState,
+      currentVersion: info.version,
+      currentCommit: info.shortCommit,
+      currentBuiltAt: info.builtAt,
+      source: info.source,
+    };
+
     buildMenu();
     if (IS_ADMIN_APP) {
       adminWindow = await createAppWindow('admin');
     } else {
       mainWindow = await createAppWindow('company');
     }
+
+    // Check for live OTA updates shortly after launch and every 60 seconds in the background
+    setTimeout(() => {
+      void checkForLiveUpdates({ manual: false });
+    }, 5000);
+    otaPollTimer = setInterval(() => {
+      void checkForLiveUpdates({ manual: false });
+    }, OTA_POLL_INTERVAL_MS);
 
     app.on('activate', async () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -764,6 +1305,10 @@ if (!gotLock) {
   });
 
   app.on('before-quit', () => {
+    if (otaPollTimer) {
+      clearInterval(otaPollTimer);
+      otaPollTimer = null;
+    }
     stopLocalServer();
   });
 

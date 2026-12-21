@@ -24,6 +24,10 @@
     {
       "from": "dist",
       "to": "dist"
+    },
+    {
+      "from": "app-build.json",
+      "to": "app-build.json"
     }
   ],
   "win": {

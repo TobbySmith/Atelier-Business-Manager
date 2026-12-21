@@ -12,4 +12,13 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
   clearSupabaseConfig: () => ipcRenderer.invoke('atelier:clear-supabase-config'),
   openAdminWindow: () => ipcRenderer.invoke('atelier:open-admin'),
   navigateTarget: (mode) => ipcRenderer.invoke('atelier:navigate-target', mode),
+  getUpdateState: () => ipcRenderer.invoke('atelier:get-update-state'),
+  checkForUpdates: () => ipcRenderer.invoke('atelier:check-for-updates'),
+  applyUpdateNow: () => ipcRenderer.invoke('atelier:apply-update-now'),
+  onUpdateState: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, state) => callback(state);
+    ipcRenderer.on('atelier:update-state', handler);
+    return () => ipcRenderer.removeListener('atelier:update-state', handler);
+  },
 });

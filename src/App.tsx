@@ -24,6 +24,7 @@ import { PinLockScreen } from './components/PinLockScreen';
 import { ExportManager } from './components/ExportManager';
 import { InflationView } from './components/InflationView';
 import { SubscriptionPaywallModal } from './components/SubscriptionPaywallModal';
+import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
 
 const CompanyWorkspaceShell: React.FC = () => {
   const {
@@ -35,7 +36,12 @@ const CompanyWorkspaceShell: React.FC = () => {
   } = useBusiness();
 
   if (!isUnlocked) {
-    return <PinLockScreen />;
+    return (
+      <>
+        <PinLockScreen />
+        <DesktopUpdateBanner />
+      </>
+    );
   }
 
   const renderSection = () => {
@@ -105,6 +111,7 @@ const CompanyWorkspaceShell: React.FC = () => {
       <ExportManager />
       <SubscriptionPaywallModal />
       <OfflineIndicator />
+      <DesktopUpdateBanner />
     </div>
   );
 };
