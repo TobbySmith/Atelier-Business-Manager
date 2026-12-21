@@ -4,6 +4,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const http = require('node:http');
 const https = require('node:https');
+const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 
@@ -1258,6 +1259,89 @@ ipcMain.handle('atelier:get-update-state', () => {
 });
 ipcMain.handle('atelier:check-for-updates', () => checkForLiveUpdates({ manual: true }));
 ipcMain.handle('atelier:apply-update-now', () => applyDownloadedOtaUpdate());
+async function renderCleanPdf(win) {
+  const wasDark = await win.webContents
+    .executeJavaScript(
+      "(() => { const el = document.documentElement; const had = el.classList.contains('dark'); if (had) el.classList.remove('dark'); return had; })()"
+    )
+    .catch(() => false);
+  try {
+    if (wasDark) {
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    return await win.webContents.printToPDF({
+      printBackground: true,
+      pageSize: 'A4',
+      preferCSSPageSize: true,
+    });
+  } finally {
+    if (wasDark && !win.isDestroyed()) {
+      await win.webContents
+        .executeJavaScript("document.documentElement.classList.add('dark')")
+        .catch(() => undefined);
+    }
+  }
+}
+
+ipcMain.handle('atelier:print-preview', async (event, suggestedName) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return { ok: false, error: 'Window not available.' };
+  try {
+    const safeName = String(suggestedName || 'Atelier-Statement')
+      .replace(/[^a-zA-Z0-9._-]/g, '-')
+      .replace(/-+/g, '-')
+      .slice(0, 64);
+    const pdfBuffer = await renderCleanPdf(win);
+    const pdfPath = path.join(os.tmpdir(), `${safeName}-${Date.now()}.pdf`);
+    fs.writeFileSync(pdfPath, pdfBuffer);
+    const openErr = await shell.openPath(pdfPath);
+    if (openErr) {
+      // Fallback: let the user save the PDF if no default PDF viewer is registered
+      const saveRes = await dialog.showSaveDialog(win, {
+        title: 'Save Statement PDF for Printing',
+        defaultPath: `${safeName}.pdf`,
+        filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+      });
+      if (!saveRes.canceled && saveRes.filePath) {
+        fs.writeFileSync(saveRes.filePath, pdfBuffer);
+        return { ok: true, mode: 'saved', path: saveRes.filePath };
+      }
+      return { ok: false, error: openErr };
+    }
+    return { ok: true, mode: 'opened', path: pdfPath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not generate PDF print preview.',
+    };
+  }
+});
+ipcMain.handle('atelier:save-pdf', async (event, suggestedName) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  if (!win || win.isDestroyed()) return { ok: false, error: 'Window not available.' };
+  try {
+    const safeName = String(suggestedName || 'Atelier-Statement')
+      .replace(/[^a-zA-Z0-9._-]/g, '-')
+      .replace(/-+/g, '-')
+      .slice(0, 64);
+    const saveRes = await dialog.showSaveDialog(win, {
+      title: 'Save PDF',
+      defaultPath: `${safeName}.pdf`,
+      filters: [{ name: 'PDF Document', extensions: ['pdf'] }],
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { ok: false, canceled: true };
+    }
+    const pdfBuffer = await renderCleanPdf(win);
+    fs.writeFileSync(saveRes.filePath, pdfBuffer);
+    return { ok: true, path: saveRes.filePath };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Could not save PDF.',
+    };
+  }
+});
 
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {

@@ -15,6 +15,8 @@ contextBridge.exposeInMainWorld('atelierDesktop', {
   getUpdateState: () => ipcRenderer.invoke('atelier:get-update-state'),
   checkForUpdates: () => ipcRenderer.invoke('atelier:check-for-updates'),
   applyUpdateNow: () => ipcRenderer.invoke('atelier:apply-update-now'),
+  printPreview: (suggestedName) => ipcRenderer.invoke('atelier:print-preview', suggestedName),
+  savePdf: (suggestedName) => ipcRenderer.invoke('atelier:save-pdf', suggestedName),
   onUpdateState: (callback) => {
     if (typeof callback !== 'function') return () => {};
     const handler = (_event, state) => callback(state);

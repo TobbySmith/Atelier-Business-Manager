@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Download, Printer } from 'lucide-react';
+import { Download, FileDown, Loader2, Printer } from 'lucide-react';
 import { useBusiness } from '../context/BusinessContext';
 import {
   EXPENSE_CATEGORIES,
@@ -9,6 +9,17 @@ import {
 } from '../utils/calculations';
 import { exportIncomeStatementCsv } from '../utils/csvExport';
 import { SYSTEM_LOGO_URL } from '../utils/storage';
+
+interface DesktopPrintBridge {
+  isElectron?: boolean;
+  printPreview?: (suggestedName?: string) => Promise<{ ok: boolean; mode?: string; error?: string }>;
+  savePdf?: (suggestedName?: string) => Promise<{ ok: boolean; canceled?: boolean; error?: string }>;
+}
+
+function getPrintBridge(): DesktopPrintBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { atelierDesktop?: DesktopPrintBridge }).atelierDesktop;
+}
 
 const MONTHS = [
   'January',
@@ -26,12 +37,14 @@ const MONTHS = [
 ];
 
 export const IncomeStatementView: React.FC = () => {
-  const { data } = useBusiness();
+  const { data, showToast } = useBusiness();
   const { businessName, logoDataUrl, currency } = data.settings;
 
   const now = new Date();
   const [selectedMonth, setSelectedMonth] = useState<number>(now.getMonth());
   const [selectedYear, setSelectedYear] = useState<number>(now.getFullYear());
+  const [printing, setPrinting] = useState(false);
+  const [savingPdf, setSavingPdf] = useState(false);
 
   const yearOptions = useMemo(() => {
     const years = new Set<number>([now.getFullYear(), now.getFullYear() - 1, now.getFullYear() + 1]);
@@ -47,6 +60,48 @@ export const IncomeStatementView: React.FC = () => {
     () => generateIncomeStatement(data, selectedMonth, selectedYear),
     [data, selectedMonth, selectedYear]
   );
+
+  const suggestedPdfName = `${businessName}-Income-Statement-${MONTHS[selectedMonth]}-${selectedYear}`;
+  const desktopBridge = getPrintBridge();
+
+  const handlePrint = async () => {
+    if (desktopBridge?.printPreview) {
+      setPrinting(true);
+      const res = await desktopBridge.printPreview(suggestedPdfName);
+      setPrinting(false);
+      if (res.ok) {
+        if (res.mode === 'saved') {
+          showToast('Saved PDF — open it to print with full preview.');
+        } else {
+          showToast('Opened print preview in your PDF viewer.');
+        }
+        return;
+      }
+      if (res.error) {
+        showToast(res.error, 'neutral');
+      }
+      return;
+    }
+
+    // Fallback for browsers and older desktop shells: build a clean standalone light-mode HTML print view
+    if (desktopBridge?.isElectron) {
+      // On older Electron builds without printPreview IPC, trigger a clean popup window or fallback print
+      showToast('Reinstall the updated Windows app once to enable native PDF print preview.', 'neutral');
+    }
+    window.print();
+  };
+
+  const handleSavePdf = async () => {
+    if (!desktopBridge?.savePdf) return;
+    setSavingPdf(true);
+    const res = await desktopBridge.savePdf(suggestedPdfName);
+    setSavingPdf(false);
+    if (res.ok) {
+      showToast('Income Statement saved as PDF.');
+    } else if (!res.canceled && res.error) {
+      showToast(res.error, 'neutral');
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -90,12 +145,33 @@ export const IncomeStatementView: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => window.print()}
-            className="inline-flex items-center gap-2 rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-4 py-2 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] transition-colors hover:border-[#D4AF37] whitespace-nowrap shrink-0"
+            onClick={() => void handlePrint()}
+            disabled={printing}
+            className="inline-flex items-center gap-2 rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-4 py-2 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] transition-colors hover:border-[#D4AF37] whitespace-nowrap shrink-0 disabled:opacity-60"
           >
-            <Printer className="h-3.5 w-3.5" />
-            Print Statement
+            {printing ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Printer className="h-3.5 w-3.5" />
+            )}
+            {printing ? 'Preparing Preview…' : 'Print Statement'}
           </button>
+
+          {desktopBridge?.savePdf && (
+            <button
+              type="button"
+              onClick={() => void handleSavePdf()}
+              disabled={savingPdf}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-4 py-2 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] transition-colors hover:border-[#D4AF37] whitespace-nowrap shrink-0 disabled:opacity-60"
+            >
+              {savingPdf ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <FileDown className="h-3.5 w-3.5" />
+              )}
+              {savingPdf ? 'Saving…' : 'Save PDF'}
+            </button>
+          )}
 
           <button
             type="button"

@@ -82,14 +82,21 @@ html.dark ::-webkit-scrollbar-thumb {
 @media print {
   @page {
     size: A4 portrait;
-    margin: 14mm;
+    margin: 12mm;
   }
 
+  html,
   body {
+    color-scheme: light !important;
     background: #FFFFFF !important;
     color: #090909 !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
   }
 
   .no-print {
@@ -107,5 +114,7 @@ html.dark ::-webkit-scrollbar-thumb {
     padding: 0 !important;
     border: none !important;
     box-shadow: none !important;
+    background: #FFFFFF !important;
+    color: #090909 !important;
   }
 }
