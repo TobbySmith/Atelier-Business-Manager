@@ -3180,6 +3180,19 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         );
       }
 
+      const customKey = `CPUR:${existing.id}`;
+      const linkedCustomSales =
+        !product && existing.productId === 'CUSTOM'
+          ? data.sales.filter((s) => s.productId === customKey)
+          : [];
+      const soldFromCustom = linkedCustomSales.reduce((sum, s) => sum + s.quantity, 0);
+      if (soldFromCustom > 0 && updates.quantity < soldFromCustom) {
+        return {
+          ok: false,
+          error: `Cannot reduce quantity below ${soldFromCustom} unit(s) already sold from this custom purchase.`,
+        };
+      }
+
       const nextProductName =
         !product && typeof updates.productName === 'string' && updates.productName.trim()
           ? updates.productName.trim()
@@ -3196,6 +3209,22 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         paymentMethod: updates.paymentMethod,
         notes: updates.notes?.trim() || undefined,
       };
+
+      const nextSales =
+        linkedCustomSales.length > 0
+          ? data.sales.map((s) => {
+              if (s.productId !== customKey) return s;
+              const nextCost = Number(updates.unitPrice);
+              const nextCogs = s.quantity * nextCost;
+              return {
+                ...s,
+                productName: nextProductName,
+                costPrice: nextCost,
+                totalCogs: nextCogs,
+                grossProfit: s.totalSales - nextCogs,
+              };
+            })
+          : data.sales;
 
       const nextMovements = data.stockMovements.map((m) =>
         m.referenceId === id && m.type === 'purchase'
@@ -3215,6 +3244,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ...data,
         products: nextProducts,
         purchases: data.purchases.map((p) => (p.id === id ? updatedPurchase : p)),
+        sales: nextSales,
         stockMovements: nextMovements,
       };
 
@@ -3224,6 +3254,9 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (product) {
         ops.push({ kind: 'upsert', collection: 'products', id: product.id, timestamp: Date.now() });
       }
+      linkedCustomSales.forEach((s) => {
+        ops.push({ kind: 'upsert', collection: 'sales', id: s.id, timestamp: Date.now() });
+      });
       nextMovements.forEach((m) => {
         if (m.referenceId === id && m.type === 'purchase') {
           ops.push({ kind: 'upsert', collection: 'stockMovements', id: m.id, timestamp: Date.now() });
@@ -3250,6 +3283,19 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const ops: PendingMutationOp[] = [
         { kind: 'delete', collection: 'purchases', id, timestamp: Date.now() },
       ];
+
+      if (!product && existing.productId === 'CUSTOM') {
+        const customKey = `CPUR:${existing.id}`;
+        const soldFromCustom = data.sales
+          .filter((s) => s.productId === customKey)
+          .reduce((sum, s) => sum + s.quantity, 0);
+        if (soldFromCustom > 0) {
+          return {
+            ok: false,
+            error: `Cannot delete ${id}: ${soldFromCustom} unit(s) have already been sold from this custom purchase. Delete those sales first.`,
+          };
+        }
+      }
 
       if (product) {
         if (product.quantity < existing.quantity) {
@@ -3318,10 +3364,71 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       customerName?: string;
       notes?: string;
     }): ActionResult => {
+      if (!Number.isFinite(input.quantity) || input.quantity <= 0) {
+        return { ok: false, error: 'Quantity sold must be greater than zero.' };
+      }
+      if (!Number.isFinite(input.sellingPrice) || input.sellingPrice < 0) {
+        return { ok: false, error: 'Selling price cannot be negative.' };
+      }
+
+      // Support selling directly from a custom purchase (productId = "CPUR:<purchaseId>")
+      if (input.productId.startsWith('CPUR:')) {
+        const customPurchaseId = input.productId.slice(5);
+        const customPurchase = data.purchases.find(
+          (p) => p.id === customPurchaseId && p.productId === 'CUSTOM'
+        );
+        if (!customPurchase) {
+          return { ok: false, error: 'Selected custom purchase was not found.' };
+        }
+        const alreadySold = data.sales
+          .filter((s) => s.productId === input.productId)
+          .reduce((sum, s) => sum + s.quantity, 0);
+        const remainingQty = Math.max(0, customPurchase.quantity - alreadySold);
+        if (input.quantity > remainingQty) {
+          return {
+            ok: false,
+            error: `Insufficient quantity for "${customPurchase.productName}". Available: ${remainingQty}, Requested: ${input.quantity}.`,
+          };
+        }
+
+        const saleId = generateId('SALE');
+        const totalSales = input.quantity * input.sellingPrice;
+        const costPrice = customPurchase.unitPrice;
+        const totalCogs = input.quantity * costPrice;
+        const grossProfit = totalSales - totalCogs;
+
+        const newSale: Sale = {
+          id: saleId,
+          dateTime: input.dateTime,
+          productId: input.productId,
+          productName: customPurchase.productName,
+          quantity: Number(input.quantity),
+          sellingPrice: Number(input.sellingPrice),
+          totalSales,
+          costPrice,
+          totalCogs,
+          grossProfit,
+          paymentMethod: input.paymentMethod,
+          customerName: input.customerName?.trim() || undefined,
+          notes: input.notes?.trim() || undefined,
+        };
+
+        const nextData: BusinessData = {
+          ...data,
+          sales: [newSale, ...data.sales],
+        };
+
+        if (!persist(nextData, [
+          { kind: 'upsert', collection: 'sales', id: saleId, timestamp: Date.now() },
+        ])) {
+          return { ok: false, error: 'Failed to save custom purchase sale.' };
+        }
+        showToast(`Recorded sale ${saleId} (${input.quantity} × ${customPurchase.productName})`);
+        return { ok: true };
+      }
+
       const product = data.products.find((p) => p.id === input.productId);
-      if (!product) return { ok: false, error: 'Please select a valid product.' };
-      if (input.quantity <= 0) return { ok: false, error: 'Quantity sold must be greater than zero.' };
-      if (input.sellingPrice < 0) return { ok: false, error: 'Selling price cannot be negative.' };
+      if (!product) return { ok: false, error: 'Please select a valid product or custom purchase.' };
       if (input.quantity > product.quantity) {
         return {
           ok: false,
@@ -3409,6 +3516,25 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const qtyDiff = updates.quantity - existing.quantity;
       let nextProducts = data.products;
       let newBalance = 0;
+
+      if (!product && existing.productId.startsWith('CPUR:')) {
+        const customPurchaseId = existing.productId.slice(5);
+        const customPurchase = data.purchases.find(
+          (p) => p.id === customPurchaseId && p.productId === 'CUSTOM'
+        );
+        if (customPurchase) {
+          const soldOther = data.sales
+            .filter((s) => s.productId === existing.productId && s.id !== existing.id)
+            .reduce((sum, s) => sum + s.quantity, 0);
+          const maxForThisSale = Math.max(0, customPurchase.quantity - soldOther);
+          if (updates.quantity > maxForThisSale) {
+            return {
+              ok: false,
+              error: `Insufficient quantity for "${customPurchase.productName}". Maximum total quantity for this sale is ${maxForThisSale}.`,
+            };
+          }
+        }
+      }
 
       if (product) {
         if (qtyDiff > product.quantity) {

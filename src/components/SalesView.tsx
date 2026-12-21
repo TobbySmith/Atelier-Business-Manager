@@ -37,19 +37,60 @@ export const SalesView: React.FC = () => {
     [data.products]
   );
 
+  const customPurchaseOptions = useMemo(() => {
+    const soldMap = new Map<string, number>();
+    for (const s of data.sales) {
+      if (s.productId.startsWith('CPUR:')) {
+        const pid = s.productId.slice(5);
+        soldMap.set(pid, (soldMap.get(pid) || 0) + s.quantity);
+      }
+    }
+    return data.purchases
+      .filter((p) => p.productId === 'CUSTOM')
+      .map((p) => {
+        const sold = soldMap.get(p.id) || 0;
+        const remaining = Math.max(0, p.quantity - sold);
+        return {
+          key: `CPUR:${p.id}`,
+          purchase: p,
+          sold,
+          remaining,
+        };
+      })
+      .sort((a, b) => new Date(b.purchase.date).getTime() - new Date(a.purchase.date).getTime());
+  }, [data.purchases, data.sales]);
+
   const selectedProduct = useMemo(
     () => data.products.find((p) => p.id === productId) || null,
     [data.products, productId]
   );
 
+  const selectedCustomPurchase = useMemo(
+    () =>
+      productId.startsWith('CPUR:')
+        ? customPurchaseOptions.find((item) => item.key === productId) || null
+        : null,
+    [customPurchaseOptions, productId]
+  );
+
   const openCreateModal = () => {
     setEditingSale(null);
     setFormError(null);
-    const firstInStock = availableProducts.find((p) => p.quantity > 0) || availableProducts[0];
-    setProductId(firstInStock?.id || '');
+    const firstInStock = availableProducts.find((p) => p.quantity > 0);
+    const firstCustom = customPurchaseOptions.find((c) => c.remaining > 0);
+    if (firstInStock) {
+      setProductId(firstInStock.id);
+      setSellingPrice(String(firstInStock.sellingPrice));
+    } else if (firstCustom) {
+      setProductId(firstCustom.key);
+      setSellingPrice(String(firstCustom.purchase.unitPrice));
+    } else {
+      const fallbackProd = availableProducts[0];
+      setProductId(fallbackProd?.id || customPurchaseOptions[0]?.key || '');
+      setSellingPrice(fallbackProd ? String(fallbackProd.sellingPrice) : '');
+    }
     setDateTime(toLocalDateTimeInputValue());
     setQuantity('1');
-    setSellingPrice(firstInStock ? String(firstInStock.sellingPrice) : '');
     setPaymentMethod('Cash');
     setCustomerName('');
     setNotes('');
@@ -71,9 +112,16 @@ export const SalesView: React.FC = () => {
 
   const handleProductChange = (newId: string) => {
     setProductId(newId);
-    const p = data.products.find((item) => item.id === newId);
-    if (p) {
-      setSellingPrice(String(p.sellingPrice));
+    if (newId.startsWith('CPUR:')) {
+      const cp = customPurchaseOptions.find((c) => c.key === newId);
+      if (cp) {
+        setSellingPrice(String(cp.purchase.unitPrice));
+      }
+    } else {
+      const p = data.products.find((item) => item.id === newId);
+      if (p) {
+        setSellingPrice(String(p.sellingPrice));
+      }
     }
     setFormError(null);
   };
@@ -84,23 +132,33 @@ export const SalesView: React.FC = () => {
     ? editingSale.costPrice
     : selectedProduct
     ? selectedProduct.purchasePrice
+    : selectedCustomPurchase
+    ? selectedCustomPurchase.purchase.unitPrice
     : 0;
   const previewTotalSales = qtyNum * priceNum;
   const previewCogs = qtyNum * costUnit;
   const previewGrossProfit = previewTotalSales - previewCogs;
 
   const maxAllowedQty = editingSale
-    ? (selectedProduct ? selectedProduct.quantity : 0) + editingSale.quantity
+    ? selectedProduct
+      ? selectedProduct.quantity + editingSale.quantity
+      : selectedCustomPurchase
+      ? selectedCustomPurchase.remaining + editingSale.quantity
+      : editingSale.quantity
     : selectedProduct
     ? selectedProduct.quantity
+    : selectedCustomPurchase
+    ? selectedCustomPurchase.remaining
     : 0;
+
+  const hasAnySellable = availableProducts.length > 0 || customPurchaseOptions.length > 0;
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
 
     if (!editingSale && !productId) {
-      setFormError('Please select a product.');
+      setFormError('Please select a product or custom purchase.');
       return;
     }
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
@@ -114,6 +172,12 @@ export const SalesView: React.FC = () => {
     if (selectedProduct && qtyNum > maxAllowedQty) {
       setFormError(
         `Insufficient stock for "${selectedProduct.name}". Available: ${maxAllowedQty}.`
+      );
+      return;
+    }
+    if (selectedCustomPurchase && qtyNum > maxAllowedQty) {
+      setFormError(
+        `Insufficient quantity for "${selectedCustomPurchase.purchase.productName}". Available: ${maxAllowedQty}.`
       );
       return;
     }
@@ -160,9 +224,11 @@ export const SalesView: React.FC = () => {
     return data.sales.filter((s) => {
       if (paymentFilter !== 'ALL' && s.paymentMethod !== paymentFilter) return false;
       if (!q) return true;
+      const isCustom = s.productId.startsWith('CPUR:');
       return (
         s.id.toLowerCase().includes(q) ||
         s.productName.toLowerCase().includes(q) ||
+        (isCustom && 'custom'.includes(q)) ||
         (s.customerName || '').toLowerCase().includes(q) ||
         (s.notes || '').toLowerCase().includes(q)
       );
@@ -282,14 +348,12 @@ export const SalesView: React.FC = () => {
           icon={TrendingUp}
           title="No Sales Recorded Yet"
           description={
-            data.products.length === 0
-              ? 'Add products to your inventory first, then record your daily sales.'
-              : 'Record your first sale to automatically deduct inventory and track daily gross profit.'
+            !hasAnySellable
+              ? 'Add products to Inventory or record a Custom Purchase first, then record your sales here.'
+              : 'Record your first sale to automatically track available quantities, COGS, and gross profit.'
           }
-          actionLabel={data.products.length === 0 ? 'Go to Inventory' : 'Record First Sale'}
-          onAction={
-            data.products.length === 0 ? () => setActiveSection('inventory') : openCreateModal
-          }
+          actionLabel={!hasAnySellable ? 'Go to Purchases' : 'Record First Sale'}
+          onAction={!hasAnySellable ? () => setActiveSection('purchases') : openCreateModal}
         />
       ) : filteredSales.length === 0 ? (
         <EmptyState
@@ -326,7 +390,14 @@ export const SalesView: React.FC = () => {
                       {formatDate(s.dateTime, dateFormat, true)}
                     </td>
                     <td className="px-4 py-3 font-medium text-[#090909] dark:text-[#FFFFFF]">
-                      <div>{s.productName}</div>
+                      <div className="flex items-center gap-2">
+                        <span>{s.productName}</span>
+                        {s.productId.startsWith('CPUR:') && (
+                          <span className="inline-flex items-center rounded-md border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#B48A1E] dark:text-[#D4AF37]">
+                            Custom
+                          </span>
+                        )}
+                      </div>
                       {s.notes && (
                         <div className="text-xs text-[#090909]/50 dark:text-[#FFFFFF]/50 truncate max-w-[180px]">
                           {s.notes}
@@ -408,21 +479,33 @@ export const SalesView: React.FC = () => {
               </button>
             </div>
 
-            {availableProducts.length === 0 && !editingSale ? (
+            {!hasAnySellable && !editingSale ? (
               <div className="py-8 text-center">
                 <p className="text-sm text-[#090909]/70 dark:text-[#FFFFFF]/70">
-                  No products exist in your inventory yet. Add a product before recording a sale.
+                  No inventory products or custom purchases exist yet. Add a product in Inventory or record a Custom Purchase before recording a sale.
                 </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setModalOpen(false);
-                    setActiveSection('inventory');
-                  }}
-                  className="mt-4 rounded-xl bg-[#D4AF37] px-5 py-2.5 text-xs font-semibold text-[#090909]"
-                >
-                  Go to Inventory
-                </button>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalOpen(false);
+                      setActiveSection('purchases');
+                    }}
+                    className="rounded-xl bg-[#D4AF37] px-5 py-2.5 text-xs font-semibold text-[#090909]"
+                  >
+                    Go to Purchases
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalOpen(false);
+                      setActiveSection('inventory');
+                    }}
+                    className="rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 px-5 py-2.5 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]"
+                  >
+                    Go to Inventory
+                  </button>
+                </div>
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="mt-5 space-y-4">
@@ -435,7 +518,7 @@ export const SalesView: React.FC = () => {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1.5">
-                      Product *
+                      Product / Custom Purchase *
                     </label>
                     {editingSale ? (
                       <input
@@ -451,17 +534,31 @@ export const SalesView: React.FC = () => {
                         required
                         className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
                       >
-                        <option value="">Select a product...</option>
-                        {availableProducts.map((p) => (
-                          <option key={p.id} value={p.id} disabled={p.quantity <= 0}>
-                            {p.name} — Stock: {p.quantity} ({formatCurrency(p.sellingPrice, currency)})
-                          </option>
-                        ))}
+                        <option value="">Select an item to sell...</option>
+                        {availableProducts.length > 0 && (
+                          <optgroup label="Inventory Products">
+                            {availableProducts.map((p) => (
+                              <option key={p.id} value={p.id} disabled={p.quantity <= 0}>
+                                {p.name} — Stock: {p.quantity} ({formatCurrency(p.sellingPrice, currency)})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {customPurchaseOptions.length > 0 && (
+                          <optgroup label="Custom Purchases">
+                            {customPurchaseOptions.map((c) => (
+                              <option key={c.key} value={c.key} disabled={c.remaining <= 0}>
+                                [Custom] {c.purchase.productName} — Left: {c.remaining}/{c.purchase.quantity} (Cost: {formatCurrency(c.purchase.unitPrice, currency)})
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
                       </select>
                     )}
-                    {selectedProduct && (
+                    {(selectedProduct || selectedCustomPurchase) && (
                       <p className="mt-1.5 text-xs text-[#090909]/65 dark:text-[#FFFFFF]/65 tabular-nums">
-                        Available Stock: <strong className="text-[#090909] dark:text-[#FFFFFF]">{maxAllowedQty}</strong> · Avg Cost:{' '}
+                        {selectedCustomPurchase ? 'Custom Purchase Remaining: ' : 'Available Stock: '}
+                        <strong className="text-[#090909] dark:text-[#FFFFFF]">{maxAllowedQty}</strong> · Unit Cost:{' '}
                         <span className="font-mono">{formatCurrency(costUnit, currency)}</span>
                       </p>
                     )}
@@ -505,7 +602,7 @@ export const SalesView: React.FC = () => {
                       type="number"
                       min="1"
                       step="1"
-                      max={selectedProduct ? maxAllowedQty : undefined}
+                      max={selectedProduct || selectedCustomPurchase ? maxAllowedQty : undefined}
                       value={quantity}
                       onChange={(e) => setQuantity(e.target.value)}
                       required
@@ -605,7 +702,9 @@ export const SalesView: React.FC = () => {
         title="Delete Sale Record"
         message={
           deleteTarget
-            ? `Delete sale ${deleteTarget.id} (${deleteTarget.quantity} × ${deleteTarget.productName})? This will restore ${deleteTarget.quantity} units back into inventory.`
+            ? deleteTarget.productId.startsWith('CPUR:')
+              ? `Delete custom purchase sale ${deleteTarget.id} (${deleteTarget.quantity} × ${deleteTarget.productName})? This will restore ${deleteTarget.quantity} unit(s) back to the custom purchase.`
+              : `Delete sale ${deleteTarget.id} (${deleteTarget.quantity} × ${deleteTarget.productName})? This will restore ${deleteTarget.quantity} units back into inventory.`
             : ''
         }
         onConfirm={() => {

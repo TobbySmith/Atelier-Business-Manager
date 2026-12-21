@@ -523,7 +523,7 @@ export function buildInventoryPerformance(
         productId: s.productId,
         name: s.productName,
         shortName: s.productName.length > 14 ? `${s.productName.slice(0, 12)}…` : s.productName,
-        category: 'Archived',
+        category: s.productId.startsWith('CPUR:') ? 'Custom Purchase' : 'Archived',
         stockValue: 0,
         revenue: s.totalSales,
         grossProfit: s.grossProfit,

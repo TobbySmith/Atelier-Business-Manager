@@ -14,8 +14,15 @@ import { ConfirmModal } from './ConfirmModal';
 import { EmptyState } from './EmptyState';
 
 export const PurchasesView: React.FC = () => {
-  const { data, recordPurchase, updatePurchase, deletePurchase, setActiveSection, showToast } =
-    useBusiness();
+  const {
+    data,
+    recordPurchase,
+    updatePurchase,
+    deletePurchase,
+    recordSale,
+    setActiveSection,
+    showToast,
+  } = useBusiness();
   const { currency, dateFormat } = data.settings;
 
   const [search, setSearch] = useState('');
@@ -36,6 +43,66 @@ export const PurchasesView: React.FC = () => {
   const [unitPrice, setUnitPrice] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('Cash');
   const [notes, setNotes] = useState('');
+
+  // Quick Sell state for custom purchases
+  const [sellTarget, setSellTarget] = useState<Purchase | null>(null);
+  const [sellQty, setSellQty] = useState('1');
+  const [sellPrice, setSellPrice] = useState('');
+  const [sellMethod, setSellMethod] = useState<PaymentMethod>('Cash');
+  const [sellCustomer, setSellCustomer] = useState('');
+  const [sellNotes, setSellNotes] = useState('');
+  const [sellError, setSellError] = useState<string | null>(null);
+
+  const soldByCustomPurchase = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of data.sales) {
+      if (s.productId.startsWith('CPUR:')) {
+        const pid = s.productId.slice(5);
+        map.set(pid, (map.get(pid) || 0) + s.quantity);
+      }
+    }
+    return map;
+  }, [data.sales]);
+
+  const openQuickSell = (purchase: Purchase) => {
+    setSellTarget(purchase);
+    setSellQty('1');
+    setSellPrice(String(Math.round(purchase.unitPrice)));
+    setSellMethod('Cash');
+    setSellCustomer('');
+    setSellNotes('');
+    setSellError(null);
+  };
+
+  const handleQuickSellSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!sellTarget) return;
+    setSellError(null);
+    const qNum = Number(sellQty) || 0;
+    const pNum = Number(sellPrice) || 0;
+    if (qNum <= 0) {
+      setSellError('Quantity sold must be greater than zero.');
+      return;
+    }
+    if (pNum < 0) {
+      setSellError('Selling price cannot be negative.');
+      return;
+    }
+    const res = recordSale({
+      dateTime: new Date().toISOString(),
+      productId: `CPUR:${sellTarget.id}`,
+      quantity: qNum,
+      sellingPrice: pNum,
+      paymentMethod: sellMethod,
+      customerName: sellCustomer,
+      notes: sellNotes,
+    });
+    if (!res.ok) {
+      setSellError(res.error || 'Could not record sale.');
+      return;
+    }
+    setSellTarget(null);
+  };
 
   const sortedProducts = useMemo(
     () => [...data.products].sort((a, b) => a.name.localeCompare(b.name)),
@@ -327,7 +394,11 @@ export const PurchasesView: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#090909]/8 dark:divide-[#FFFFFF]/10">
-                {filteredPurchases.map((p) => (
+                {filteredPurchases.map((p) => {
+                  const isCustom = p.productId === 'CUSTOM';
+                  const soldQty = isCustom ? soldByCustomPurchase.get(p.id) || 0 : 0;
+                  const leftQty = isCustom ? Math.max(0, p.quantity - soldQty) : 0;
+                  return (
                   <tr key={p.id} className="transition-colors hover:bg-[#D4AF37]/5 dark:hover:bg-[#D4AF37]/10">
                     <td className="px-4 py-3 font-mono text-xs text-[#090909]/80 dark:text-[#FFFFFF]/80 whitespace-nowrap">
                       {p.id}
@@ -337,14 +408,23 @@ export const PurchasesView: React.FC = () => {
                     </td>
                     <td className="px-4 py-3 text-sm text-[#090909] dark:text-[#FFFFFF]">{p.supplier}</td>
                     <td className="px-4 py-3 font-medium text-[#090909] dark:text-[#FFFFFF]">
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
                         <span>{p.productName}</span>
-                        {p.productId === 'CUSTOM' && (
+                        {isCustom && (
                           <span className="inline-flex items-center rounded-md border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#B48A1E] dark:text-[#D4AF37]">
                             Custom
                           </span>
                         )}
                       </div>
+                      {isCustom && (
+                        <div className="mt-0.5 text-[11px] font-mono tabular-nums text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                          {leftQty === 0 ? (
+                            <span className="text-[#16A34A] font-semibold">Sold out ({soldQty}/{p.quantity})</span>
+                          ) : (
+                            <span>Sold: {soldQty} · Left: {leftQty}</span>
+                          )}
+                        </div>
+                      )}
                       {p.notes && (
                         <div className="text-xs text-[#090909]/50 dark:text-[#FFFFFF]/50 truncate max-w-[180px]">
                           {p.notes}
@@ -352,7 +432,7 @@ export const PurchasesView: React.FC = () => {
                       )}
                     </td>
                     <td className="px-4 py-3 text-right font-mono tabular-nums text-[#090909] dark:text-[#D4AF37]">
-                      {p.productId === 'CUSTOM' ? p.quantity : `+${p.quantity}`}
+                      {isCustom ? p.quantity : `+${p.quantity}`}
                     </td>
                     <td className="px-4 py-3 text-right font-mono tabular-nums text-[#090909]/80 dark:text-[#FFFFFF]/80 whitespace-nowrap">
                       {formatCurrency(p.unitPrice, currency)}
@@ -365,6 +445,16 @@ export const PurchasesView: React.FC = () => {
                     </td>
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
+                        {isCustom && leftQty > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => openQuickSell(p)}
+                            className="rounded-lg bg-[#D4AF37]/15 px-2.5 py-1 text-[11px] font-semibold text-[#B48A1E] dark:text-[#D4AF37] transition-colors hover:bg-[#D4AF37] hover:text-[#090909]"
+                            aria-label={`Sell ${p.productName}`}
+                          >
+                            Sell
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => openEditModal(p)}
@@ -384,7 +474,8 @@ export const PurchasesView: React.FC = () => {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -711,6 +802,152 @@ export const PurchasesView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Quick Sell Custom Purchase Modal */}
+      {sellTarget && (() => {
+        const alreadySold = soldByCustomPurchase.get(sellTarget.id) || 0;
+        const maxSellable = Math.max(0, sellTarget.quantity - alreadySold);
+        const sq = Math.max(0, Number(sellQty) || 0);
+        const sp = Math.max(0, Number(sellPrice) || 0);
+        const sTotal = sq * sp;
+        const sCogs = sq * sellTarget.unitPrice;
+        const sProfit = sTotal - sCogs;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#090909]/65 p-4 backdrop-blur-[2px]"
+            role="dialog"
+            aria-modal="true"
+          >
+            <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-[#D4AF37]/50 bg-[#FFFFFF] dark:bg-[#121212] p-6 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-[#090909]/10 dark:border-[#FFFFFF]/12 pb-4">
+                <div>
+                  <h2 className="font-display text-xl font-bold text-[#090909] dark:text-[#FFFFFF]">
+                    Sell Custom Purchase
+                  </h2>
+                  <p className="text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                    {sellTarget.productName} · {maxSellable} of {sellTarget.quantity} left
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSellTarget(null)}
+                  className="rounded-lg p-1.5 text-[#090909]/60 dark:text-[#FFFFFF]/60 hover:bg-[#090909]/5 dark:hover:bg-[#FFFFFF]/10"
+                  aria-label="Close modal"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <form onSubmit={handleQuickSellSubmit} className="mt-4 space-y-3.5">
+                {sellError && (
+                  <div className="rounded-xl border border-[#090909] dark:border-[#D4AF37]/40 bg-[#090909] px-3.5 py-2.5 text-xs font-medium text-[#D4AF37]">
+                    {sellError}
+                  </div>
+                )}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Quantity Sold *</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max={maxSellable}
+                      step="1"
+                      value={sellQty}
+                      onChange={(e) => setSellQty(e.target.value)}
+                      required
+                      className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono tabular-nums focus:border-[#D4AF37] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Selling Price ({currency}) *</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="any"
+                      value={sellPrice}
+                      onChange={(e) => setSellPrice(e.target.value)}
+                      required
+                      className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono tabular-nums focus:border-[#D4AF37] focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold mb-1">Payment Method</label>
+                  <select
+                    value={sellMethod}
+                    onChange={(e) => setSellMethod(e.target.value as PaymentMethod)}
+                    className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm focus:border-[#D4AF37] focus:outline-none"
+                  >
+                    {PAYMENT_METHODS.map((pm) => (
+                      <option key={pm} value={pm}>
+                        {pm}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Customer (Optional)</label>
+                    <input
+                      type="text"
+                      value={sellCustomer}
+                      onChange={(e) => setSellCustomer(e.target.value)}
+                      placeholder="Walk-in"
+                      className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm focus:border-[#D4AF37] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold mb-1">Notes (Optional)</label>
+                    <input
+                      type="text"
+                      value={sellNotes}
+                      onChange={(e) => setSellNotes(e.target.value)}
+                      placeholder="Receipt note"
+                      className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm focus:border-[#D4AF37] focus:outline-none"
+                    />
+                  </div>
+                </div>
+                <div className="rounded-xl border border-[#D4AF37]/40 bg-[#090909] dark:bg-[#181818] p-3 text-[#FFFFFF]">
+                  <div className="grid grid-cols-3 gap-2 text-center">
+                    <div>
+                      <p className="text-[10px] text-[#FFFFFF]/65">Total Sale</p>
+                      <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums">
+                        {formatCurrency(sTotal, currency)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-[#FFFFFF]/65">COGS</p>
+                      <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#FFFFFF]/80">
+                        {formatCurrency(sCogs, currency)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-[#FFFFFF]/65">Profit</p>
+                      <p className="mt-0.5 font-mono text-xs font-semibold tabular-nums text-[#D4AF37]">
+                        {formatCurrency(sProfit, currency)}
+                      </p>
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setSellTarget(null)}
+                    className="rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 px-4 py-2 text-xs font-medium"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="rounded-xl bg-[#D4AF37] px-5 py-2 text-xs font-semibold text-[#090909] hover:bg-[#090909] hover:text-[#D4AF37] transition-colors"
+                  >
+                    Record Sale
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        );
+      })()}
 
       <ConfirmModal
         open={Boolean(deleteTarget)}
