@@ -259,7 +259,11 @@ interface BusinessContextValue {
   recordPurchase: (input: {
     date: string;
     supplier: string;
-    productId: string;
+    productId?: string;
+    customProductName?: string;
+    addToInventory?: boolean;
+    category?: string;
+    sellingPrice?: number;
     quantity: number;
     unitPrice: number;
     paymentMethod: Purchase['paymentMethod'];
@@ -270,6 +274,7 @@ interface BusinessContextValue {
     updates: {
       date: string;
       supplier: string;
+      productName?: string;
       quantity: number;
       unitPrice: number;
       paymentMethod: Purchase['paymentMethod'];
@@ -2936,18 +2941,123 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     (input: {
       date: string;
       supplier: string;
-      productId: string;
+      productId?: string;
+      customProductName?: string;
+      addToInventory?: boolean;
+      category?: string;
+      sellingPrice?: number;
       quantity: number;
       unitPrice: number;
       paymentMethod: Purchase['paymentMethod'];
       notes?: string;
     }): ActionResult => {
-      const product = data.products.find((p) => p.id === input.productId);
-      if (!product) return { ok: false, error: 'Please select a valid product.' };
-      if (input.quantity <= 0) return { ok: false, error: 'Quantity purchased must be greater than zero.' };
-      if (input.unitPrice < 0) return { ok: false, error: 'Unit purchase price cannot be negative.' };
+      if (!Number.isFinite(input.quantity) || input.quantity <= 0) {
+        return { ok: false, error: 'Quantity purchased must be greater than zero.' };
+      }
+      if (!Number.isFinite(input.unitPrice) || input.unitPrice < 0) {
+        return { ok: false, error: 'Unit purchase price cannot be negative.' };
+      }
 
+      const customName = (input.customProductName || '').trim();
+      const isCustom = Boolean(customName && !input.productId);
       const totalAmount = input.quantity * input.unitPrice;
+      const purchaseId = generateId('PUR');
+      const supplierName = input.supplier.trim() || 'Supplier';
+
+      if (isCustom) {
+        if (input.addToInventory) {
+          const newProductId = generateId('PRD');
+          const resolvedSellingPrice =
+            Number.isFinite(input.sellingPrice) && (input.sellingPrice as number) >= 0
+              ? Number(input.sellingPrice)
+              : Number(input.unitPrice);
+          const newProduct: Product = {
+            id: newProductId,
+            name: customName,
+            category: (input.category || '').trim() || 'General',
+            supplier: supplierName,
+            purchasePrice: Number(input.unitPrice),
+            sellingPrice: resolvedSellingPrice,
+            quantity: Number(input.quantity),
+            minStockLevel: 5,
+            dateAdded: input.date,
+          };
+
+          const newPurchase: Purchase = {
+            id: purchaseId,
+            date: input.date,
+            supplier: supplierName,
+            productId: newProduct.id,
+            productName: newProduct.name,
+            quantity: Number(input.quantity),
+            unitPrice: Number(input.unitPrice),
+            totalAmount,
+            paymentMethod: input.paymentMethod,
+            notes: input.notes?.trim() || undefined,
+          };
+
+          const newMovement: StockMovement = {
+            id: generateId('MOV'),
+            date: input.date,
+            productId: newProduct.id,
+            productName: newProduct.name,
+            type: 'purchase',
+            quantityChange: Number(input.quantity),
+            unitCost: Number(input.unitPrice),
+            totalValueChange: totalAmount,
+            balanceAfter: Number(input.quantity),
+            referenceId: purchaseId,
+            notes: `Custom purchase added to inventory from ${supplierName}`,
+          };
+
+          const nextData: BusinessData = {
+            ...data,
+            products: [newProduct, ...data.products],
+            purchases: [newPurchase, ...data.purchases],
+            stockMovements: [newMovement, ...data.stockMovements],
+          };
+
+          if (!persist(nextData, [
+            { kind: 'upsert', collection: 'products', id: newProduct.id, timestamp: Date.now() },
+            { kind: 'upsert', collection: 'purchases', id: purchaseId, timestamp: Date.now() },
+            { kind: 'upsert', collection: 'stockMovements', id: newMovement.id, timestamp: Date.now() },
+          ])) {
+            return { ok: false, error: 'Failed to save purchase.' };
+          }
+          showToast(`Recorded purchase ${purchaseId} & added ${newProduct.name} to Inventory`);
+          return { ok: true };
+        }
+
+        const newPurchase: Purchase = {
+          id: purchaseId,
+          date: input.date,
+          supplier: supplierName,
+          productId: 'CUSTOM',
+          productName: customName,
+          quantity: Number(input.quantity),
+          unitPrice: Number(input.unitPrice),
+          totalAmount,
+          paymentMethod: input.paymentMethod,
+          notes: input.notes?.trim() || undefined,
+        };
+
+        const nextData: BusinessData = {
+          ...data,
+          purchases: [newPurchase, ...data.purchases],
+        };
+
+        if (!persist(nextData, [
+          { kind: 'upsert', collection: 'purchases', id: purchaseId, timestamp: Date.now() },
+        ])) {
+          return { ok: false, error: 'Failed to save custom purchase.' };
+        }
+        showToast(`Recorded custom purchase ${purchaseId} (${customName})`);
+        return { ok: true };
+      }
+
+      const product = data.products.find((p) => p.id === input.productId);
+      if (!product) return { ok: false, error: 'Please select a valid product or enter a custom item name.' };
+
       const newAvgCost = calculateWeightedAverageCost(
         product.quantity,
         product.purchasePrice,
@@ -2955,7 +3065,6 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         input.unitPrice
       );
       const newQty = product.quantity + input.quantity;
-      const purchaseId = generateId('PUR');
 
       const newPurchase: Purchase = {
         id: purchaseId,
@@ -3021,6 +3130,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       updates: {
         date: string;
         supplier: string;
+        productName?: string;
         quantity: number;
         unitPrice: number;
         paymentMethod: Purchase['paymentMethod'];
@@ -3070,10 +3180,16 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         );
       }
 
+      const nextProductName =
+        !product && typeof updates.productName === 'string' && updates.productName.trim()
+          ? updates.productName.trim()
+          : existing.productName;
+
       const updatedPurchase: Purchase = {
         ...existing,
         date: updates.date,
         supplier: updates.supplier.trim() || existing.supplier,
+        productName: nextProductName,
         quantity: Number(updates.quantity),
         unitPrice: Number(updates.unitPrice),
         totalAmount: newTotal,

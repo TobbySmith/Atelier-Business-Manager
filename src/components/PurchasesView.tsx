@@ -24,7 +24,12 @@ export const PurchasesView: React.FC = () => {
   const [deleteTarget, setDeleteTarget] = useState<Purchase | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
+  const [purchaseMode, setPurchaseMode] = useState<'inventory' | 'custom'>('inventory');
   const [productId, setProductId] = useState('');
+  const [customProductName, setCustomProductName] = useState('');
+  const [addToInventory, setAddToInventory] = useState(false);
+  const [customCategory, setCustomCategory] = useState('General');
+  const [customSellingPrice, setCustomSellingPrice] = useState('');
   const [date, setDate] = useState(() => toLocalDateTimeInputValue());
   const [supplier, setSupplier] = useState('');
   const [quantity, setQuantity] = useState('1');
@@ -42,15 +47,21 @@ export const PurchasesView: React.FC = () => {
     [data.products, productId]
   );
 
-  const openCreateModal = () => {
+  const openCreateModal = (initialMode?: 'inventory' | 'custom') => {
     setEditingPurchase(null);
     setFormError(null);
     const first = sortedProducts[0];
+    const mode = initialMode || (first ? 'inventory' : 'custom');
+    setPurchaseMode(mode);
     setProductId(first?.id || '');
+    setCustomProductName('');
+    setAddToInventory(false);
+    setCustomCategory('General');
+    setCustomSellingPrice('');
     setDate(toLocalDateTimeInputValue());
-    setSupplier(first?.supplier || '');
+    setSupplier(mode === 'inventory' ? first?.supplier || '' : '');
     setQuantity('1');
-    setUnitPrice(first ? String(Math.round(first.purchasePrice)) : '');
+    setUnitPrice(mode === 'inventory' && first ? String(Math.round(first.purchasePrice)) : '');
     setPaymentMethod('Cash');
     setNotes('');
     setModalOpen(true);
@@ -59,7 +70,14 @@ export const PurchasesView: React.FC = () => {
   const openEditModal = (purchase: Purchase) => {
     setEditingPurchase(purchase);
     setFormError(null);
+    const isCustom =
+      purchase.productId === 'CUSTOM' || !data.products.some((p) => p.id === purchase.productId);
+    setPurchaseMode(isCustom ? 'custom' : 'inventory');
     setProductId(purchase.productId);
+    setCustomProductName(purchase.productName);
+    setAddToInventory(false);
+    setCustomCategory('General');
+    setCustomSellingPrice('');
     setDate(toLocalDateTimeInputValue(new Date(purchase.date)));
     setSupplier(purchase.supplier);
     setQuantity(String(purchase.quantity));
@@ -95,10 +113,20 @@ export const PurchasesView: React.FC = () => {
     e.preventDefault();
     setFormError(null);
 
-    if (!editingPurchase && !productId) {
-      setFormError('Please select a product.');
+    if (!editingPurchase) {
+      if (purchaseMode === 'inventory' && !productId) {
+        setFormError('Please select a product, or switch to Custom Purchase.');
+        return;
+      }
+      if (purchaseMode === 'custom' && !customProductName.trim()) {
+        setFormError('Please enter a custom purchase item name or description.');
+        return;
+      }
+    } else if (purchaseMode === 'custom' && !customProductName.trim()) {
+      setFormError('Purchase item name cannot be empty.');
       return;
     }
+
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
       setFormError('Quantity purchased must be greater than zero.');
       return;
@@ -117,6 +145,7 @@ export const PurchasesView: React.FC = () => {
       const res = updatePurchase(editingPurchase.id, {
         date: isoDate,
         supplier,
+        productName: purchaseMode === 'custom' ? customProductName.trim() : undefined,
         quantity: qtyNum,
         unitPrice: priceNum,
         paymentMethod,
@@ -124,6 +153,27 @@ export const PurchasesView: React.FC = () => {
       });
       if (!res.ok) {
         setFormError(res.error || 'Could not update purchase.');
+        return;
+      }
+    } else if (purchaseMode === 'custom') {
+      const sellNum =
+        customSellingPrice.trim() !== '' && Number.isFinite(Number(customSellingPrice))
+          ? Math.max(0, Number(customSellingPrice))
+          : priceNum;
+      const res = recordPurchase({
+        date: isoDate,
+        supplier,
+        customProductName: customProductName.trim(),
+        addToInventory,
+        category: customCategory.trim() || 'General',
+        sellingPrice: sellNum,
+        quantity: qtyNum,
+        unitPrice: priceNum,
+        paymentMethod,
+        notes,
+      });
+      if (!res.ok) {
+        setFormError(res.error || 'Could not record custom purchase.');
         return;
       }
     } else {
@@ -149,10 +199,12 @@ export const PurchasesView: React.FC = () => {
     const q = search.trim().toLowerCase();
     return data.purchases.filter((p) => {
       if (!q) return true;
+      const isCustom = p.productId === 'CUSTOM';
       return (
         p.id.toLowerCase().includes(q) ||
         p.productName.toLowerCase().includes(q) ||
         p.supplier.toLowerCase().includes(q) ||
+        (isCustom && 'custom'.includes(q)) ||
         (p.notes || '').toLowerCase().includes(q)
       );
     });
@@ -174,10 +226,10 @@ export const PurchasesView: React.FC = () => {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between border-b border-[#090909]/10 dark:border-[#FFFFFF]/12 pb-5">
         <div>
           <h1 className="font-display text-3xl font-bold tracking-tight text-[#090909] dark:text-[#FFFFFF]">
-            Inventory Purchases
+            Purchases
           </h1>
           <p className="mt-1 text-sm text-[#090909]/65 dark:text-[#FFFFFF]/65">
-            Record stock restocks. Purchases update inventory asset value and weighted average unit cost without double-counting as operating expenses.
+            Record inventory restocks or custom one-off purchases. Inventory restocks automatically update stock quantities and weighted average unit cost.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -191,7 +243,15 @@ export const PurchasesView: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={openCreateModal}
+            onClick={() => openCreateModal('custom')}
+            className="inline-flex items-center gap-2 rounded-xl border border-[#D4AF37]/70 bg-[#D4AF37]/10 px-4 py-2.5 text-xs font-semibold text-[#090909] dark:text-[#D4AF37] transition-colors hover:bg-[#D4AF37] hover:text-[#090909] whitespace-nowrap shrink-0"
+          >
+            <Plus className="h-4 w-4" />
+            Custom Purchase
+          </button>
+          <button
+            type="button"
+            onClick={() => openCreateModal(sortedProducts.length > 0 ? 'inventory' : 'custom')}
             className="inline-flex items-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-semibold text-[#090909] shadow-sm transition-colors hover:bg-[#090909] hover:text-[#D4AF37] whitespace-nowrap shrink-0"
           >
             <Plus className="h-4 w-4" />
@@ -238,16 +298,10 @@ export const PurchasesView: React.FC = () => {
       {data.purchases.length === 0 ? (
         <EmptyState
           icon={ShoppingBag}
-          title="No Inventory Purchases Recorded"
-          description={
-            data.products.length === 0
-              ? 'Create a product in Inventory first, then record supplier restock purchases here.'
-              : 'Record a stock purchase to automatically increase quantities and update weighted average cost.'
-          }
-          actionLabel={data.products.length === 0 ? 'Go to Inventory' : 'Record First Purchase'}
-          onAction={
-            data.products.length === 0 ? () => setActiveSection('inventory') : openCreateModal
-          }
+          title="No Purchases Recorded"
+          description="Record an inventory restock or any custom purchase (materials, supplies, equipment, or one-off items)."
+          actionLabel="Record First Purchase"
+          onAction={() => openCreateModal(sortedProducts.length > 0 ? 'inventory' : 'custom')}
         />
       ) : filteredPurchases.length === 0 ? (
         <EmptyState
@@ -283,7 +337,14 @@ export const PurchasesView: React.FC = () => {
                     </td>
                     <td className="px-4 py-3 text-sm text-[#090909] dark:text-[#FFFFFF]">{p.supplier}</td>
                     <td className="px-4 py-3 font-medium text-[#090909] dark:text-[#FFFFFF]">
-                      <div>{p.productName}</div>
+                      <div className="flex items-center gap-2">
+                        <span>{p.productName}</span>
+                        {p.productId === 'CUSTOM' && (
+                          <span className="inline-flex items-center rounded-md border border-[#D4AF37]/40 bg-[#D4AF37]/10 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-[#B48A1E] dark:text-[#D4AF37]">
+                            Custom
+                          </span>
+                        )}
+                      </div>
                       {p.notes && (
                         <div className="text-xs text-[#090909]/50 dark:text-[#FFFFFF]/50 truncate max-w-[180px]">
                           {p.notes}
@@ -291,7 +352,7 @@ export const PurchasesView: React.FC = () => {
                       )}
                     </td>
                     <td className="px-4 py-3 text-right font-mono tabular-nums text-[#090909] dark:text-[#D4AF37]">
-                      +{p.quantity}
+                      {p.productId === 'CUSTOM' ? p.quantity : `+${p.quantity}`}
                     </td>
                     <td className="px-4 py-3 text-right font-mono tabular-nums text-[#090909]/80 dark:text-[#FFFFFF]/80 whitespace-nowrap">
                       {formatCurrency(p.unitPrice, currency)}
@@ -340,7 +401,11 @@ export const PurchasesView: React.FC = () => {
           <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-2xl border border-[#D4AF37]/50 bg-[#FFFFFF] dark:bg-[#121212] p-6 shadow-2xl">
             <div className="flex items-center justify-between border-b border-[#090909]/10 dark:border-[#FFFFFF]/12 pb-4">
               <h2 className="font-display text-2xl font-bold text-[#090909] dark:text-[#FFFFFF]">
-                {editingPurchase ? `Edit Purchase ${editingPurchase.id}` : 'Record Inventory Purchase'}
+                {editingPurchase
+                  ? `Edit Purchase ${editingPurchase.id}`
+                  : purchaseMode === 'custom'
+                    ? 'Record Custom Purchase'
+                    : 'Record Inventory Purchase'}
               </h2>
               <button
                 type="button"
@@ -352,21 +417,63 @@ export const PurchasesView: React.FC = () => {
               </button>
             </div>
 
-            {sortedProducts.length === 0 && !editingPurchase ? (
-              <div className="py-8 text-center">
-                <p className="text-sm text-[#090909]/70 dark:text-[#FFFFFF]/70">
-                  Add a product in Inventory before recording purchases.
-                </p>
+            {!editingPurchase && (
+              <div className="mt-4 grid grid-cols-2 gap-1 rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#090909]/5 dark:bg-[#181818] p-1">
                 <button
                   type="button"
                   onClick={() => {
-                    setModalOpen(false);
-                    setActiveSection('inventory');
+                    setPurchaseMode('inventory');
+                    setFormError(null);
                   }}
-                  className="mt-4 rounded-xl bg-[#D4AF37] px-5 py-2.5 text-xs font-semibold text-[#090909]"
+                  className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                    purchaseMode === 'inventory'
+                      ? 'bg-[#090909] text-[#D4AF37] dark:bg-[#D4AF37] dark:text-[#090909]'
+                      : 'text-[#090909]/70 dark:text-[#FFFFFF]/70 hover:text-[#090909] dark:hover:text-[#FFFFFF]'
+                  }`}
                 >
-                  Go to Inventory
+                  Inventory Restock
                 </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPurchaseMode('custom');
+                    setFormError(null);
+                  }}
+                  className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                    purchaseMode === 'custom'
+                      ? 'bg-[#090909] text-[#D4AF37] dark:bg-[#D4AF37] dark:text-[#090909]'
+                      : 'text-[#090909]/70 dark:text-[#FFFFFF]/70 hover:text-[#090909] dark:hover:text-[#FFFFFF]'
+                  }`}
+                >
+                  Custom Purchase
+                </button>
+              </div>
+            )}
+
+            {purchaseMode === 'inventory' && sortedProducts.length === 0 && !editingPurchase ? (
+              <div className="py-8 text-center">
+                <p className="text-sm text-[#090909]/70 dark:text-[#FFFFFF]/70">
+                  No products exist in Inventory yet. Switch to Custom Purchase to record any item right away, or create a product in Inventory first.
+                </p>
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setPurchaseMode('custom')}
+                    className="rounded-xl bg-[#D4AF37] px-5 py-2.5 text-xs font-semibold text-[#090909]"
+                  >
+                    Use Custom Purchase
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalOpen(false);
+                      setActiveSection('inventory');
+                    }}
+                    className="rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 px-5 py-2.5 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]"
+                  >
+                    Go to Inventory
+                  </button>
+                </div>
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="mt-5 space-y-4">
@@ -379,9 +486,18 @@ export const PurchasesView: React.FC = () => {
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="sm:col-span-2">
                     <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1.5">
-                      Product *
+                      {purchaseMode === 'custom' ? 'Item / Purchase Description *' : 'Product *'}
                     </label>
-                    {editingPurchase ? (
+                    {purchaseMode === 'custom' ? (
+                      <input
+                        type="text"
+                        value={customProductName}
+                        onChange={(e) => setCustomProductName(e.target.value)}
+                        placeholder="e.g., Packaging boxes, raw fabric, printer ink, display stand"
+                        required
+                        className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm text-[#090909] dark:text-[#FFFFFF] placeholder:text-[#090909]/40 dark:placeholder:text-[#FFFFFF]/40 focus:border-[#D4AF37] focus:outline-none"
+                      />
+                    ) : editingPurchase ? (
                       <input
                         type="text"
                         disabled
@@ -404,6 +520,58 @@ export const PurchasesView: React.FC = () => {
                       </select>
                     )}
                   </div>
+
+                  {!editingPurchase && purchaseMode === 'custom' && (
+                    <div className="sm:col-span-2 rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#090909]/[0.02] dark:bg-[#181818] p-3.5 space-y-3">
+                      <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={addToInventory}
+                          onChange={(e) => setAddToInventory(e.target.checked)}
+                          className="mt-0.5 h-4 w-4 rounded border-[#090909]/30 accent-[#D4AF37]"
+                        />
+                        <div>
+                          <span className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                            Also add this item to Inventory
+                          </span>
+                          <span className="block text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                            Leave unchecked for custom one-off purchases, supplies, or materials not tracked in stock.
+                          </span>
+                        </div>
+                      </label>
+
+                      {addToInventory && (
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-1">
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
+                              Category
+                            </label>
+                            <input
+                              type="text"
+                              value={customCategory}
+                              onChange={(e) => setCustomCategory(e.target.value)}
+                              placeholder="General"
+                              className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-3 py-2 text-xs text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-[11px] font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
+                              Selling Price ({currency})
+                            </label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={customSellingPrice}
+                              onChange={(e) => setCustomSellingPrice(e.target.value)}
+                              placeholder={unitPrice || 'Same as unit cost'}
+                              className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-3 py-2 text-xs font-mono tabular-nums text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   <div>
                     <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1.5">
@@ -497,15 +665,27 @@ export const PurchasesView: React.FC = () => {
                 <div className="rounded-xl border border-[#D4AF37]/40 bg-[#090909] dark:bg-[#181818] p-4 text-[#FFFFFF]">
                   <div className="grid grid-cols-2 gap-4 text-center">
                     <div>
-                      <p className="text-[11px] text-[#FFFFFF]/65">Total Purchase Asset</p>
+                      <p className="text-[11px] text-[#FFFFFF]/65">
+                        {purchaseMode === 'custom' ? 'Total Purchase Amount' : 'Total Purchase Asset'}
+                      </p>
                       <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#D4AF37]">
                         {formatCurrency(previewTotal, currency)}
                       </p>
                     </div>
                     <div>
-                      <p className="text-[11px] text-[#FFFFFF]/65">New Weighted Avg Unit Cost</p>
+                      <p className="text-[11px] text-[#FFFFFF]/65">
+                        {purchaseMode === 'custom'
+                          ? addToInventory && !editingPurchase
+                            ? 'New Inventory Stock'
+                            : 'Inventory Impact'
+                          : 'New Weighted Avg Unit Cost'}
+                      </p>
                       <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-[#FFFFFF]">
-                        {formatCurrency(previewNewWac, currency)}
+                        {purchaseMode === 'custom'
+                          ? addToInventory && !editingPurchase
+                            ? `+${qtyNum} units`
+                            : 'Not tracked in stock'
+                          : formatCurrency(previewNewWac, currency)}
                       </p>
                     </div>
                   </div>
@@ -537,7 +717,9 @@ export const PurchasesView: React.FC = () => {
         title="Delete Purchase Record"
         message={
           deleteTarget
-            ? `Delete purchase ${deleteTarget.id} (${deleteTarget.quantity} × ${deleteTarget.productName})? This will deduct ${deleteTarget.quantity} units from inventory.`
+            ? deleteTarget.productId === 'CUSTOM' || !data.products.some((p) => p.id === deleteTarget.productId)
+              ? `Delete custom purchase ${deleteTarget.id} (${deleteTarget.quantity} × ${deleteTarget.productName})? This will not change your inventory stock.`
+              : `Delete purchase ${deleteTarget.id} (${deleteTarget.quantity} × ${deleteTarget.productName})? This will deduct ${deleteTarget.quantity} units from inventory.`
             : ''
         }
         onConfirm={() => {
