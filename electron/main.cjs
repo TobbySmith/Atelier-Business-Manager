@@ -947,6 +947,20 @@ function attachWindowHandlers(win, mode) {
     }
   });
 
+  win.webContents.on('before-input-event', (event, input) => {
+    if (
+      input.type === 'keyDown' &&
+      (input.control || input.meta) &&
+      !input.alt &&
+      !input.shift &&
+      typeof input.key === 'string' &&
+      input.key.toLowerCase() === 'p'
+    ) {
+      event.preventDefault();
+      void openPrintPreviewForWindow(win, win.getTitle() || 'Atelier-Statement');
+    }
+  });
+
   win.webContents.on('did-fail-load', (_event, errorCode, errorDesc, validatedURL, isMainFrame) => {
     if (!isMainFrame) return;
     if (errorCode === -3) return;
@@ -1283,8 +1297,7 @@ async function renderCleanPdf(win) {
   }
 }
 
-ipcMain.handle('atelier:print-preview', async (event, suggestedName) => {
-  const win = BrowserWindow.fromWebContents(event.sender);
+async function openPrintPreviewForWindow(win, suggestedName) {
   if (!win || win.isDestroyed()) return { ok: false, error: 'Window not available.' };
   try {
     const safeName = String(suggestedName || 'Atelier-Statement')
@@ -1315,6 +1328,11 @@ ipcMain.handle('atelier:print-preview', async (event, suggestedName) => {
       error: err instanceof Error ? err.message : 'Could not generate PDF print preview.',
     };
   }
+}
+
+ipcMain.handle('atelier:print-preview', async (event, suggestedName) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  return openPrintPreviewForWindow(win, suggestedName);
 });
 ipcMain.handle('atelier:save-pdf', async (event, suggestedName) => {
   const win = BrowserWindow.fromWebContents(event.sender);
