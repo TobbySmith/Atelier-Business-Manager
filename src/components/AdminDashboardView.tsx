@@ -180,7 +180,7 @@ export const AdminDashboardView: React.FC = () => {
   const [newCompError, setNewCompError] = useState<string | null>(null);
 
   // Record Payment form
-  const [payCompanyId, setPayCompanyId] = useState('rafotech');
+  const [payCompanyId, setPayCompanyId] = useState('');
   const [payMonths, setPayMonths] = useState('6');
   const [payAmount, setPayAmount] = useState('100000');
   const [payMethod, setPayMethod] = useState<BillingPaymentMethod>('MTN MoMo');
@@ -501,7 +501,7 @@ export const AdminDashboardView: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              setPayCompanyId(companies[0]?.id || 'rafotech');
+              setPayCompanyId(companies[0]?.id || '');
               setPayMonths('6');
               setPayAmount(String(adminOverview?.state.config.sixMonthPriceRwf ?? 100_000));
               setPayError(null);
@@ -1122,7 +1122,9 @@ export const AdminDashboardView: React.FC = () => {
                 {filteredCompanies.length === 0 ? (
                   <tr>
                     <td colSpan={6} className="py-8 text-center text-[#090909]/55 dark:text-[#FFFFFF]/55">
-                      No companies match your search or filter.
+                      {companies.length === 0
+                        ? 'No companies registered yet. Click "Add Company" to register your first company.'
+                        : 'No companies match your search or filter.'}
                     </td>
                   </tr>
                 ) : (
@@ -1174,11 +1176,6 @@ export const AdminDashboardView: React.FC = () => {
                         <td className="py-3 pr-4">
                           <p className="font-semibold text-[#090909] dark:text-[#FFFFFF]">
                             {c.name}
-                            {c.id === adminOverview?.state.activeCompanyId && (
-                              <span className="ml-2 text-[10px] font-medium text-[#D4AF37]">
-                                · Current Workspace
-                              </span>
-                            )}
                           </p>
                           <p className="text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
                             {eff === 'cancelled' && c.notes
@@ -1241,16 +1238,14 @@ export const AdminDashboardView: React.FC = () => {
                                 Cancel
                               </button>
                             )}
-                            {c.id !== adminOverview?.state.activeCompanyId && (
-                              <button
-                                type="button"
-                                onClick={() => void adminDeleteCompany(c.id)}
-                                className="rounded-lg p-1.5 text-[#090909]/45 dark:text-[#FFFFFF]/45 hover:text-[#DC2626]"
-                                aria-label={`Delete ${c.name}`}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </button>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => void adminDeleteCompany(c.id)}
+                              className="rounded-lg p-1.5 text-[#090909]/45 dark:text-[#FFFFFF]/45 hover:text-[#DC2626]"
+                              aria-label={`Delete ${c.name}`}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -2153,11 +2148,15 @@ export const AdminDashboardView: React.FC = () => {
                   onChange={(e) => setPayCompanyId(e.target.value)}
                   className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm"
                 >
-                  {companies.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
+                  {companies.length === 0 ? (
+                    <option value="">No companies registered yet</option>
+                  ) : (
+                    companies.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </div>
               <div className="grid grid-cols-2 gap-3">

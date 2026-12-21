@@ -95,7 +95,7 @@ export function createInitialPlatformState(): StoredPlatformState {
   const nowIso = new Date().toISOString();
   return {
     config: { ...createDefaultPlatformConfig(), updatedAt: nowIso },
-    companies: [createInitialRafotechCompany(nowIso)],
+    companies: [],
     payments: [],
     activeCompanyId: DEFAULT_ACTIVE_COMPANY_ID,
     updatedAt: nowIso,
@@ -489,13 +489,6 @@ export class PlatformStore {
               }
             : createDefaultPlatformConfig();
 
-          if (companies.length === 0) {
-            const seeded = createInitialPlatformState();
-            seeded.config = config;
-            await this.save(seeded);
-            return seeded;
-          }
-
           const state: StoredPlatformState = {
             config,
             companies,
@@ -513,10 +506,7 @@ export class PlatformStore {
     }
 
     const existing = readJsonSafe<StoredPlatformState>(this.filePath);
-    if (existing && Array.isArray(existing.companies) && existing.companies.length > 0 && existing.config) {
-      if (!existing.companies.some((c) => c.id === DEFAULT_ACTIVE_COMPANY_ID)) {
-        existing.companies.unshift(createInitialRafotechCompany());
-      }
+    if (existing && Array.isArray(existing.companies) && existing.config) {
       if (!Array.isArray(existing.payments)) {
         existing.payments = [];
       }

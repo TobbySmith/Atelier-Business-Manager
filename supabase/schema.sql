@@ -63,29 +63,8 @@ create unique index if not exists idx_platform_companies_login_email_unique
 create index if not exists idx_platform_companies_status
   on public.platform_companies (status);
 
--- Seed primary Rafotech company on a 30-day free trial if absent
-insert into public.platform_companies (
-  id, name, owner_email, phone, plan_name, monthly_fee_rwf, status,
-  trial_started_at, trial_ends_at, current_period_ends_at,
-  last_paid_at, created_at, updated_at, notes
-)
-values (
-  'rafotech',
-  'Rafotech',
-  '',
-  '',
-  'Monthly Standard',
-  10000,
-  'trial',
-  now()::text,
-  (now() + interval '30 days')::text,
-  (now() + interval '30 days')::text,
-  null,
-  now()::text,
-  now()::text,
-  'Primary workspace company enrolled on 30-day trial'
-)
-on conflict (id) do nothing;
+-- Note: Do not auto-seed a default workspace row in public.platform_companies.
+-- Companies added via the Admin Console are stored here.
 
 -- 3. Subscription payments table (MoMo / Airtel / Bank / Cash proofs)
 create table if not exists public.subscription_payments (

@@ -140,8 +140,8 @@
       <label for="supabaseUrl">Supabase Project URL</label>
       <input id="supabaseUrl" type="url" placeholder="https://your-project-id.supabase.co" autocomplete="off" />
 
-      <label for="serviceRoleKey">Supabase Service Role Key (private, stored locally only)</label>
-      <input id="serviceRoleKey" type="password" placeholder="Paste service_role / secret key..." autocomplete="off" />
+      <label for="serviceRoleKey">Supabase Service Role / Secret Key (NOT the anon/publishable key)</label>
+      <input id="serviceRoleKey" type="password" placeholder="Paste service_role (JWT) or sb_secret_... key" autocomplete="off" />
 
       <div class="row">
         <button class="primary" id="saveBtn">Test &amp; Connect Supabase</button>
@@ -177,7 +177,13 @@
         if (!window.atelierDesktop?.getSupabaseConfig) return;
         const cfg = await window.atelierDesktop.getSupabaseConfig();
         if (cfg.url) urlInput.value = cfg.url;
-        if (cfg.configured) {
+        if (cfg.configured && cfg.keyRole === 'anon') {
+          statusBox.className = 'status';
+          statusBox.style.borderColor = 'rgba(248, 113, 113, 0.55)';
+          statusBox.style.color = '#fca5a5';
+          statusBox.textContent = 'Wrong key saved: you are using the public anon/publishable key. Replace it below with your private service_role (or sb_secret_...) key to fix Row Level Security errors.';
+          keyInput.placeholder = 'Paste service_role or sb_secret_... key to replace wrong key';
+        } else if (cfg.configured) {
           statusBox.className = 'status connected';
           statusBox.textContent = 'Connected to Supabase (' + cfg.url + ') — real-time sync active.';
           keyInput.placeholder = 'Saved on this PC (leave blank to keep current key)';

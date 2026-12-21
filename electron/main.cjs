@@ -84,8 +84,35 @@ function clearSupabaseConfig() {
   }
 }
 
+function detectSupabaseKeyRole(serviceKey) {
+  if (!serviceKey || typeof serviceKey !== 'string') return 'missing';
+  const key = serviceKey.trim();
+  if (key.startsWith('sb_secret_')) return 'secret_key';
+  if (key.startsWith('sb_publishable_')) return 'anon';
+  const parts = key.split('.');
+  if (parts.length === 3) {
+    try {
+      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8'));
+      if (payload && payload.role === 'service_role') return 'service_role';
+      if (payload && payload.role === 'anon') return 'anon';
+    } catch {
+      // ignore malformed token
+    }
+  }
+  return 'unknown';
+}
+
 function testSupabaseConnection(supabaseUrl, serviceKey) {
   return new Promise((resolve) => {
+    const role = detectSupabaseKeyRole(serviceKey);
+    if (role === 'anon') {
+      resolve({
+        ok: false,
+        error:
+          'You pasted the public anon / publishable key, which is blocked by Row Level Security. In Supabase Dashboard → Project Settings → API Keys, copy the private service_role (or sb_secret_...) key instead.',
+      });
+      return;
+    }
     try {
       const target = new URL('/rest/v1/platform_config?select=id&limit=1', supabaseUrl);
       const req = https.request(
@@ -641,6 +668,7 @@ ipcMain.handle('atelier:get-supabase-config', () => {
     configured: Boolean(supa.url && supa.serviceKey),
     url: supa.url,
     hasKey: Boolean(supa.serviceKey),
+    keyRole: detectSupabaseKeyRole(supa.serviceKey),
     source: supa.source,
   };
 });

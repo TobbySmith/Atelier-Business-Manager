@@ -136,6 +136,7 @@ const supabase: SupabaseClient | null = isSupabaseEnabled
 function getSupabaseKeyRole(): 'service_role' | 'anon' | 'secret_key' | 'unknown' | 'missing' {
   if (!supabaseServiceKey) return 'missing';
   if (supabaseServiceKey.startsWith('sb_secret_')) return 'secret_key';
+  if (supabaseServiceKey.startsWith('sb_publishable_')) return 'anon';
   const parts = supabaseServiceKey.split('.');
   if (parts.length === 3) {
     try {
@@ -355,9 +356,18 @@ async function diagnoseSupabase(options?: { runWriteProbe?: boolean }) {
   if (otherIssues.length > 0) {
     summaryParts.push(`Issues: ${otherIssues.join(', ')}`);
   }
+  const rlsBlocked =
+    keyRole === 'anon' ||
+    Boolean(writeProbeError && /row-level security/i.test(writeProbeError)) ||
+    Boolean((lastDbWriteError || platformStore.lastWriteError) && /row-level security/i.test(lastDbWriteError || platformStore.lastWriteError || ''));
+
   const summary =
-    summaryParts.length > 0
+    keyRole === 'anon'
+      ? 'Wrong key type: you configured the public anon/publishable key instead of the private service_role (or sb_secret_...) key. Open Supabase Dashboard -> Project Settings -> API Keys, copy the service_role / secret key, and save it in SUPABASE_SERVICE_ROLE_KEY (or Atelier -> Connect Supabase Database on Windows).'
+      : summaryParts.length > 0
       ? `${summaryParts.join(' · ')}. Copy and run the SQL migration in Supabase SQL Editor, then click Re-verify.`
+      : rlsBlocked
+      ? `Blocked by Row Level Security: ${writeProbeError || lastDbWriteError || platformStore.lastWriteError}. Replace SUPABASE_SERVICE_ROLE_KEY with your private service_role (or sb_secret_...) key from Supabase Dashboard -> Project Settings -> API Keys.`
       : writeProbeOk === false
       ? `Write probe failed: ${writeProbeError || 'Check SUPABASE_SERVICE_ROLE_KEY and table permissions.'}`
       : null;
@@ -1826,9 +1836,15 @@ async function startServer(): Promise<void> {
 
   function buildAdminOverview(state: StoredPlatformState): AdminOverviewPayload {
     const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() || '';
+    const adminState: StoredPlatformState = {
+      ...state,
+      activeCompanyId: '',
+      companies: state.companies.filter((c) => c.id !== DEFAULT_ACTIVE_COMPANY_ID),
+      payments: state.payments.filter((p) => p.companyId !== DEFAULT_ACTIVE_COMPANY_ID),
+    };
     return {
-      state: sanitizePlatformState(state),
-      analytics: computeAdminAnalytics(state),
+      state: sanitizePlatformState(adminState),
+      analytics: computeAdminAnalytics(adminState),
       hasCloudDb: isSupabaseEnabled,
       syncProvider: isSupabaseEnabled ? 'supabase' : 'server-ws',
       serverTime: new Date().toISOString(),
@@ -3451,12 +3467,6 @@ async function startServer(): Promise<void> {
     try {
       const companyId = String(req.params.id || '').trim();
       const { state } = await platformStore.mutate((current) => {
-        if (companyId === current.activeCompanyId) {
-          throw Object.assign(
-            new Error('Cannot delete the primary active company account (Rafotech).'),
-            { statusCode: 400 }
-          );
-        }
         return {
           next: {
             ...current,
