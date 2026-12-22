@@ -2107,7 +2107,13 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               lastServerHashRef.current = msg.stateHash;
             }
             if (adminTokenRef.current) {
-              ws.send(JSON.stringify({ type: 'ADMIN_AUTH', token: adminTokenRef.current }));
+              ws.send(
+                JSON.stringify({
+                  type: 'ADMIN_AUTH',
+                  token: adminTokenRef.current,
+                  deviceId: getOrCreateDeviceId(),
+                })
+              );
             }
             if (
               authTokenRef.current &&
@@ -2241,13 +2247,19 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
         if (pongTimeoutTimer) {
           clearTimeout(pongTimeoutTimer);
           pongTimeoutTimer = null;
+        }
+        if (ev && ev.code === 4003) {
+          dispatchDeviceControl({
+            action: ev.reason === 'Device removed' ? 'deleted' : 'disabled',
+          });
+          return;
         }
         if (!cancelled && (authTokenRef.current || adminTokenRef.current)) {
           if (authTokenRef.current) {

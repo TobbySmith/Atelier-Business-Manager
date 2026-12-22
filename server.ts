@@ -1898,14 +1898,23 @@ async function startServer(): Promise<void> {
     });
     for (const c of clients) {
       if (c.deviceId === deviceId && c.ws.readyState === WebSocket.OPEN) {
-        c.ws.send(msg);
+        try {
+          c.ws.send(msg);
+        } catch {
+          // ignore send failure
+        }
         if (action === 'disabled' || action === 'deleted') {
           c.authenticated = false;
-          try {
-            c.ws.close(4003, action === 'deleted' ? 'Device removed' : 'Device disabled');
-          } catch {
-            // socket closing
-          }
+          const sock = c.ws;
+          setTimeout(() => {
+            try {
+              if (sock.readyState === WebSocket.OPEN) {
+                sock.close(4003, action === 'deleted' ? 'Device removed' : 'Device disabled');
+              }
+            } catch {
+              // socket already closed
+            }
+          }, 150);
         }
       }
     }
@@ -2411,7 +2420,21 @@ async function startServer(): Promise<void> {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings' }, handleRemoteDbChange)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'platform_config' }, handleRemotePlatformChange)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'platform_companies' }, handleRemotePlatformChange)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'platform_devices' }, () => {
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'platform_devices' }, (payload) => {
+          const eventType = String(payload.eventType || '').toUpperCase();
+          const newRow = (payload.new || {}) as Record<string, unknown>;
+          const oldRow = (payload.old || {}) as Record<string, unknown>;
+          const id = String(newRow.id || oldRow.id || '').trim();
+          if (id) {
+            if (eventType === 'DELETE') {
+              deviceStore.applyRemoteDelete(id);
+              broadcastDeviceControl(id, 'deleted');
+            } else if (eventType === 'UPDATE' || eventType === 'INSERT') {
+              const nextStatus = String(newRow.status || 'active') === 'disabled' ? 'disabled' : 'active';
+              deviceStore.applyRemoteStatus(id, nextStatus);
+              broadcastDeviceControl(id, nextStatus);
+            }
+          }
           void broadcastAdminDevicesUpdate();
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'subscription_payments' }, handleRemotePlatformChange)

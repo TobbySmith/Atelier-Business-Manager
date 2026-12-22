@@ -66,7 +66,7 @@ export const DeviceStatusGuard: React.FC<DeviceStatusGuardProps> = ({
   useEffect(() => {
     if (isOfflineStandaloneMode()) return;
     void runCheck();
-    const intervalMs = blockedState === 'none' ? 30_000 : 10_000;
+    const intervalMs = 5_000;
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'hidden' || blockedState !== 'none') {
         void runCheck();

@@ -129,6 +129,42 @@ export class DeviceStore {
     return found.status;
   }
 
+  applyRemoteStatus(deviceId: string, status: DeviceStatus): void {
+    const id = String(deviceId || '').trim();
+    if (!id) return;
+    if (this.revokedIds.has(id)) return;
+    const existing = this.devices.get(id);
+    const nowIso = new Date().toISOString();
+    if (existing) {
+      this.devices.set(id, { ...existing, status, updatedAt: nowIso });
+      this.persistLocal();
+    } else {
+      this.devices.set(id, {
+        id,
+        deviceName: 'Atelier Device',
+        platform: 'web',
+        appMode: 'company',
+        companyId: null,
+        companyName: null,
+        appVersion: '2.0.0',
+        userAgent: '',
+        status,
+        firstSeenAt: nowIso,
+        lastSeenAt: nowIso,
+        updatedAt: nowIso,
+      });
+      this.persistLocal();
+    }
+  }
+
+  applyRemoteDelete(deviceId: string): void {
+    const id = String(deviceId || '').trim();
+    if (!id) return;
+    this.devices.delete(id);
+    this.revokedIds.add(id);
+    this.persistLocal();
+  }
+
   async load(): Promise<{
     devices: InstalledDevice[];
     storageMode: 'supabase' | 'local';
@@ -201,8 +237,54 @@ export class DeviceStore {
 
     const nowIso = new Date().toISOString();
     const existing = this.devices.get(id);
+    let authoritativeStatus: DeviceStatus = existing?.status || 'active';
+    let existsInCloud = false;
+    let checkedCloud = false;
+
+    if (this.supabase && !this.tableMissing) {
+      try {
+        const checkRes = await this.supabase
+          .from('platform_devices')
+          .select('id, status')
+          .eq('id', id)
+          .maybeSingle();
+
+        if (checkRes.error) {
+          if (isTableMissingError(checkRes.error)) {
+            this.tableMissing = true;
+          } else {
+            this.lastError = checkRes.error.message;
+          }
+        } else {
+          checkedCloud = true;
+          if (checkRes.data) {
+            existsInCloud = true;
+            authoritativeStatus =
+              String(checkRes.data.status || 'active') === 'disabled' ? 'disabled' : 'active';
+          } else if (existing && this.loaded) {
+            // Row existed previously in cloud-backed cache and is now gone: admin deleted it from another server
+            this.applyRemoteDelete(id);
+            return { device: null, status: 'deleted', changed: true };
+          }
+        }
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : 'Failed to verify device status.';
+      }
+    }
+
     const platRaw = String(input.platform || existing?.platform || 'web') as DevicePlatform;
     const modeRaw = String(input.appMode || existing?.appMode || 'company') as DeviceAppMode;
+
+    const statusChanged = Boolean(existing && existing.status !== authoritativeStatus);
+    const metaChanged =
+      !existing ||
+      existing.companyId !== (input.companyId !== undefined ? (input.companyId ? String(input.companyId).slice(0, 80) : null) : existing?.companyId ?? null) ||
+      existing.companyName !== (input.companyName !== undefined ? (input.companyName ? String(input.companyName).slice(0, 100) : null) : existing?.companyName ?? null) ||
+      existing.deviceName !== String(input.deviceName || existing?.deviceName || 'Atelier Device').slice(0, 80) ||
+      existing.platform !== (VALID_PLATFORMS.has(platRaw) ? platRaw : 'web') ||
+      existing.appMode !== (VALID_MODES.has(modeRaw) ? modeRaw : 'company');
+    const lastSeenStale =
+      !existing || Date.now() - new Date(existing.lastSeenAt).getTime() > 30_000;
 
     const nextDevice: InstalledDevice = {
       id,
@@ -223,28 +305,23 @@ export class DeviceStore {
           : existing?.companyName ?? null,
       appVersion: String(input.appVersion || existing?.appVersion || '2.0.0').slice(0, 32),
       userAgent: String(input.userAgent || existing?.userAgent || '').slice(0, 180),
-      status: existing?.status || 'active',
+      status: authoritativeStatus,
       firstSeenAt: existing?.firstSeenAt || nowIso,
-      lastSeenAt: nowIso,
-      updatedAt: nowIso,
+      lastSeenAt: metaChanged || lastSeenStale ? nowIso : existing!.lastSeenAt,
+      updatedAt: metaChanged || statusChanged || lastSeenStale ? nowIso : existing!.updatedAt,
     };
 
-    const changed =
-      !existing ||
-      existing.companyId !== nextDevice.companyId ||
-      existing.companyName !== nextDevice.companyName ||
-      existing.deviceName !== nextDevice.deviceName ||
-      existing.platform !== nextDevice.platform ||
-      existing.appMode !== nextDevice.appMode ||
-      Date.now() - new Date(existing.lastSeenAt).getTime() > 45_000;
-
+    const changed = metaChanged || statusChanged || lastSeenStale;
     this.devices.set(id, nextDevice);
-    this.persistLocal();
+    if (changed) {
+      this.persistLocal();
+    }
 
-    if (this.supabase && !this.tableMissing) {
+    if (this.supabase && !this.tableMissing && checkedCloud) {
       try {
-        const res = await this.supabase.from('platform_devices').upsert(
-          {
+        if (!existsInCloud) {
+          // Brand-new device row: insert with initial status 'active'
+          const insRes = await this.supabase.from('platform_devices').insert({
             id: nextDevice.id,
             device_name: nextDevice.deviceName,
             platform: nextDevice.platform,
@@ -253,18 +330,32 @@ export class DeviceStore {
             company_name: nextDevice.companyName,
             app_version: nextDevice.appVersion,
             user_agent: nextDevice.userAgent,
-            status: nextDevice.status,
+            status: 'active',
             first_seen_at: nextDevice.firstSeenAt,
             last_seen_at: nextDevice.lastSeenAt,
             updated_at: nextDevice.updatedAt,
-          },
-          { onConflict: 'id' }
-        );
-        if (res.error) {
-          if (isTableMissingError(res.error)) {
+          });
+          if (insRes.error && isTableMissingError(insRes.error)) {
             this.tableMissing = true;
-          } else {
-            this.lastError = res.error.message;
+          }
+        } else if (metaChanged || lastSeenStale) {
+          // Existing row: update metadata ONLY — NEVER overwrite `status`!
+          const updRes = await this.supabase
+            .from('platform_devices')
+            .update({
+              device_name: nextDevice.deviceName,
+              platform: nextDevice.platform,
+              app_mode: nextDevice.appMode,
+              company_id: nextDevice.companyId,
+              company_name: nextDevice.companyName,
+              app_version: nextDevice.appVersion,
+              user_agent: nextDevice.userAgent,
+              last_seen_at: nextDevice.lastSeenAt,
+              updated_at: nextDevice.updatedAt,
+            })
+            .eq('id', id);
+          if (updRes.error && isTableMissingError(updRes.error)) {
+            this.tableMissing = true;
           }
         }
       } catch (err) {
@@ -283,6 +374,22 @@ export class DeviceStore {
     if (!existing) return null;
 
     const nowIso = new Date().toISOString();
+
+    if (this.supabase && !this.tableMissing) {
+      const res = await this.supabase
+        .from('platform_devices')
+        .update({ status, updated_at: nowIso })
+        .eq('id', id);
+      if (res.error) {
+        if (isTableMissingError(res.error)) {
+          this.tableMissing = true;
+        } else {
+          this.lastError = res.error.message || 'Failed to update device status in cloud database.';
+          throw new Error(this.lastError);
+        }
+      }
+    }
+
     const updated: InstalledDevice = {
       ...existing,
       status,
@@ -291,20 +398,6 @@ export class DeviceStore {
     this.devices.set(id, updated);
     this.persistLocal();
 
-    if (this.supabase && !this.tableMissing) {
-      try {
-        const res = await this.supabase
-          .from('platform_devices')
-          .update({ status, updated_at: nowIso })
-          .eq('id', id);
-        if (res.error && isTableMissingError(res.error)) {
-          this.tableMissing = true;
-        }
-      } catch (err) {
-        this.lastError = err instanceof Error ? err.message : 'Failed to update device status.';
-      }
-    }
-
     return updated;
   }
 
@@ -312,20 +405,23 @@ export class DeviceStore {
     const id = String(deviceId || '').trim();
     if (!id) return false;
     await this.load();
-    const existed = this.devices.delete(id);
-    this.revokedIds.add(id);
-    this.persistLocal();
+    const existed = this.devices.has(id);
 
     if (this.supabase && !this.tableMissing) {
-      try {
-        const res = await this.supabase.from('platform_devices').delete().eq('id', id);
-        if (res.error && isTableMissingError(res.error)) {
+      const res = await this.supabase.from('platform_devices').delete().eq('id', id);
+      if (res.error) {
+        if (isTableMissingError(res.error)) {
           this.tableMissing = true;
+        } else {
+          this.lastError = res.error.message || 'Failed to delete device from cloud database.';
+          throw new Error(this.lastError);
         }
-      } catch (err) {
-        this.lastError = err instanceof Error ? err.message : 'Failed to delete device.';
       }
     }
+
+    this.devices.delete(id);
+    this.revokedIds.add(id);
+    this.persistLocal();
 
     return existed;
   }
