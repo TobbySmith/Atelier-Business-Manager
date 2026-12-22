@@ -689,7 +689,13 @@ function verifyAdminToken(token: string): boolean {
 
 function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   const rawToken = req.headers['x-admin-token'];
-  const token = typeof rawToken === 'string' ? rawToken.trim() : '';
+  let token = typeof rawToken === 'string' ? rawToken.trim() : '';
+  if (!token) {
+    const authHeader = req.headers.authorization;
+    if (typeof authHeader === 'string' && authHeader.toLowerCase().startsWith('bearer ')) {
+      token = authHeader.slice(7).trim();
+    }
+  }
   if (!token || !verifyAdminToken(token)) {
     res.status(403).json({ error: 'Admin access required. Please sign in to Admin Console.' });
     return;

@@ -1478,7 +1478,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     try {
       const res = await apiFetch('/api/admin/devices', {
         cache: 'no-store',
-        headers: { Authorization: `Bearer ${token}` },
+        headers: { 'x-admin-token': token },
       });
       if (res.ok) {
         const body = (await res.json()) as DevicesOverviewPayload;
@@ -1500,7 +1500,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           method: 'PATCH',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
+            'x-admin-token': token,
           },
           body: JSON.stringify({ status }),
         });
@@ -1534,7 +1534,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       try {
         const res = await apiFetch(`/api/admin/devices/${encodeURIComponent(deviceId)}`, {
           method: 'DELETE',
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { 'x-admin-token': token },
         });
         const body = (await res.json()) as {
           ok?: boolean;
