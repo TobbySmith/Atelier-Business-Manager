@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Eye, EyeOff, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { useBusiness } from '../context/BusinessContext';
-import { SYSTEM_LOGO_URL } from '../utils/storage';
+import { ADMIN_LOGO_URL } from '../utils/storage';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export const AdminLoginScreen: React.FC = () => {
@@ -85,7 +85,7 @@ export const AdminLoginScreen: React.FC = () => {
 
         <div className="flex flex-col items-center text-center">
           <img
-            src={SYSTEM_LOGO_URL}
+            src={ADMIN_LOGO_URL}
             alt={appBranding.systemName}
             referrerPolicy="no-referrer"
             className="h-16 w-16 rounded-2xl border border-[#D4AF37]/70 bg-[#090909] object-contain p-1 shadow-md"
@@ -199,6 +199,7 @@ export const AdminLoginScreen: React.FC = () => {
               variant="sidebar"
               appName={`${appBranding.systemName} Admin Console`}
               label="Install Admin App"
+              iconSrc={ADMIN_LOGO_URL}
             />
           </div>
         </form>

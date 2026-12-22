@@ -18,7 +18,13 @@ export default defineConfig(() => {
           'atelier-icon-192.png',
           'atelier-icon-512.png',
           'atelier-maskable-512.png',
+          'atelier-admin-favicon.ico',
+          'atelier-admin-apple-touch-icon.png',
+          'atelier-admin-icon-192.png',
+          'atelier-admin-icon-512.png',
+          'atelier-admin-maskable-512.png',
           'assets/aistudio/Screenshot_2026-12-18_194435_c9684e75.png',
+          'assets/aistudio/Atelier_Admin_Console_Icon_05e060b8.png',
         ],
         manifest: {
           id: '/',

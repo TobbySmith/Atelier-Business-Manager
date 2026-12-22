@@ -28,6 +28,7 @@ const BASE_KEYS = {
 export const THEME_STORAGE_KEY = 'rafotech_theme_v1';
 export const ACTIVE_COMPANY_KEY = 'atelier_active_company_v1';
 export const SYSTEM_LOGO_URL = '/assets/aistudio/Screenshot_2026-12-18_194435_c9684e75.png';
+export const ADMIN_LOGO_URL = '/assets/aistudio/Atelier_Admin_Console_Icon_05e060b8.png';
 
 let activeCompanyNamespace = 'rafotech';
 

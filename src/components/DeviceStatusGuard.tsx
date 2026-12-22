@@ -6,7 +6,7 @@ import {
   subscribeDeviceControl,
 } from '../utils/deviceIdentity';
 import { isOfflineStandaloneMode } from '../utils/standaloneStore';
-import { SYSTEM_LOGO_URL } from '../utils/storage';
+import { ADMIN_LOGO_URL, SYSTEM_LOGO_URL } from '../utils/storage';
 
 interface DeviceStatusGuardProps {
   appMode: DeviceAppMode;
@@ -98,8 +98,8 @@ export const DeviceStatusGuard: React.FC<DeviceStatusGuardProps> = ({
             )}
           </div>
           <img
-            src={SYSTEM_LOGO_URL}
-            alt="Atelier Business Manager"
+            src={appMode === 'admin' ? ADMIN_LOGO_URL : SYSTEM_LOGO_URL}
+            alt={appMode === 'admin' ? 'Atelier Admin Console' : 'Atelier Business Manager'}
             className="mx-auto mt-4 h-10 w-10 rounded-xl border border-[#D4AF37]/50 bg-[#090909] object-contain p-0.5"
           />
           <h1 className="mt-4 font-display text-2xl font-bold text-[#FFFFFF]">

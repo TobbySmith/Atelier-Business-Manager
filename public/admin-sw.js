@@ -1,5 +1,5 @@
 // Dedicated Service Worker for the standalone Atelier Admin Console (/admin)
-const ADMIN_CACHE = 'atelier-admin-shell-v2';
+const ADMIN_CACHE = 'atelier-admin-shell-v3';
 
 self.addEventListener('install', (event) => {
   event.waitUntil(self.skipWaiting());

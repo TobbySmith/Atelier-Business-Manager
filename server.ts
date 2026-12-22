@@ -4341,19 +4341,19 @@ async function startServer(): Promise<void> {
       scope: '/admin',
       icons: [
         {
-          src: '/atelier-icon-192.png',
+          src: '/atelier-admin-icon-192.png',
           sizes: '192x192',
           type: 'image/png',
           purpose: 'any',
         },
         {
-          src: '/atelier-icon-512.png',
+          src: '/atelier-admin-icon-512.png',
           sizes: '512x512',
           type: 'image/png',
           purpose: 'any',
         },
         {
-          src: '/atelier-maskable-512.png',
+          src: '/atelier-admin-maskable-512.png',
           sizes: '512x512',
           type: 'image/png',
           purpose: 'maskable',

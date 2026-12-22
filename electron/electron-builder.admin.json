@@ -14,7 +14,7 @@
     "offline.html",
     "supabase-config.html",
     "package.json",
-    "icon.png"
+    "admin-icon.png"
   ],
   "extraResources": [
     {
@@ -37,7 +37,7 @@
         "arch": ["x64"]
       }
     ],
-    "icon": "icon.png",
+    "icon": "admin-icon.png",
     "artifactName": "Atelier-Admin-Console-Setup-${version}.${ext}"
   },
   "nsis": {

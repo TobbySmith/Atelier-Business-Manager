@@ -98,6 +98,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (Test-Path "electron/dist") { Remove-Item -Recurse -Force "electron/dist" }
           Copy-Item -Recurse -Force "dist" "electron/dist"
+          Copy-Item -Force "public/atelier-admin-icon-512.png" "electron/admin-icon.png"
           Copy-Item -Force "public/atelier-icon-512.png" "electron/icon.png"
           node scripts/build-ota-bundle.mjs --build-meta-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

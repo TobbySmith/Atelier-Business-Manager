@@ -7,12 +7,14 @@ interface PWAInstallButtonProps {
   variant?: 'sidebar' | 'header' | 'card';
   appName?: string;
   label?: string;
+  iconSrc?: string;
 }
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'header',
   appName = 'Atelier Business Manager',
   label = 'Install App',
+  iconSrc,
 }) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [guideOpen, setGuideOpen] = useState(false);
@@ -56,7 +58,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
             <div className="flex items-start justify-between gap-4 border-b border-[#090909]/10 dark:border-[#FFFFFF]/12 pb-4">
               <div className="flex items-center gap-3">
                 <img
-                  src={SYSTEM_LOGO_URL}
+                  src={iconSrc || SYSTEM_LOGO_URL}
                   alt={appName}
                   referrerPolicy="no-referrer"
                   className="h-10 w-10 rounded-xl border border-[#D4AF37]/60 object-contain p-0.5 bg-[#090909]"

@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { CheckCircle2, LogOut, Moon, Sun, X } from 'lucide-react';
 import { BusinessProvider, useBusiness } from './context/BusinessContext';
-import { SYSTEM_LOGO_URL } from './utils/storage';
+import { ADMIN_LOGO_URL } from './utils/storage';
 import { AdminDashboardView } from './components/AdminDashboardView';
 import { AdminLoginScreen } from './components/AdminLoginScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
@@ -64,7 +64,7 @@ const AdminShell: React.FC = () => {
         <div className="mx-auto flex h-14 sm:h-16 max-w-[1360px] items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 lg:px-8">
           <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <img
-              src={SYSTEM_LOGO_URL}
+              src={ADMIN_LOGO_URL}
               alt={`${appBranding.systemName} Admin Console`}
               referrerPolicy="no-referrer"
               className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl border border-[#D4AF37]/70 bg-[#090909] object-contain p-0.5 shrink-0"
@@ -84,6 +84,7 @@ const AdminShell: React.FC = () => {
               variant="header"
               appName={`${appBranding.systemName} Admin Console`}
               label="Install Admin"
+              iconSrc={ADMIN_LOGO_URL}
             />
             <button
               type="button"

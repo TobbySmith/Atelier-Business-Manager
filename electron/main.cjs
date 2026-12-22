@@ -906,7 +906,13 @@ function buildTargetUrl(baseUrl, mode) {
   return mode === 'admin' ? `${baseUrl}/admin` : `${baseUrl}/`;
 }
 
-function getIconPath() {
+function getIconPath(mode = 'company') {
+  if (mode === 'admin') {
+    const localAdminIcon = path.join(__dirname, 'admin-icon.png');
+    if (fs.existsSync(localAdminIcon)) return localAdminIcon;
+    const publicAdminIcon = path.join(__dirname, '..', 'public', 'atelier-admin-icon-512.png');
+    if (fs.existsSync(publicAdminIcon)) return publicAdminIcon;
+  }
   const localIcon = path.join(__dirname, 'icon.png');
   if (fs.existsSync(localIcon)) return localIcon;
   const publicIcon = path.join(__dirname, '..', 'public', 'atelier-icon-512.png');
@@ -984,7 +990,7 @@ async function createAppWindow(mode = 'company') {
     minHeight: 520,
     title: isAdmin ? 'Atelier Admin Console' : 'Atelier Business Manager',
     backgroundColor: '#090909',
-    icon: getIconPath(),
+    icon: getIconPath(mode),
     autoHideMenuBar: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
