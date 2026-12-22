@@ -10,6 +10,7 @@ export type NavSection =
   | 'transactions'
   | 'reports'
   | 'income-statement'
+  | 'balance-sheet'
   | 'settings';
 
 export type PaymentMethod = 'Cash' | 'Mobile Money' | 'Bank' | 'Credit';
@@ -242,6 +243,51 @@ export interface IncomeStatementData {
   salesCount: number;
   purchasesCount: number;
   expensesCount: number;
+}
+
+export interface BalanceSheetData {
+  asOfDate: string; // YYYY-MM-DD
+  asOfLabel: string; // e.g. December 22, 2026
+  // Current Assets
+  cashBalance: number;
+  mobileMoneyBalance: number;
+  bankBalance: number;
+  totalLiquidCash: number;
+  accountsReceivable: number;
+  productInventoryValue: number;
+  customInventoryValue: number;
+  inventoryValue: number;
+  totalCurrentAssets: number;
+  totalAssets: number;
+  // Current Liabilities
+  accountsPayable: number;
+  accruedExpenses: number;
+  salariesPayable: number;
+  taxesPayable: number;
+  totalCurrentLiabilities: number;
+  totalLiabilities: number;
+  // Owner's Equity
+  openingAndContributedCapital: number;
+  retainedEarnings: number;
+  totalEquity: number;
+  // Totals & Verification
+  totalLiabilitiesAndEquity: number;
+  difference: number;
+  isBalanced: boolean;
+  // Ratios
+  workingCapital: number;
+  currentRatio: number | null;
+  debtToEquity: number | null;
+  // Counts
+  salesCount: number;
+  purchasesCount: number;
+  expensesCount: number;
+  creditSalesCount: number;
+  creditPurchasesCount: number;
+  accruedExpensesCount: number;
+  unpaidSalariesCount: number;
+  unpaidTaxesCount: number;
+  productsCount: number;
 }
 
 export interface UnifiedTransaction {

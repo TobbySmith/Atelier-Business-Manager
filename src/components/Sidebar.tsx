@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   ArrowLeftRight,
   BarChart3,
+  BookOpen,
   CreditCard,
   FileSpreadsheet,
   Landmark,
@@ -34,6 +35,7 @@ export const NAV_ITEMS: { id: NavSection; label: string; icon: React.FC<{ classN
   { id: 'transactions', label: 'Transactions', icon: ArrowLeftRight },
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'income-statement', label: 'Income Statement', icon: FileSpreadsheet },
+  { id: 'balance-sheet', label: 'Balance Sheet', icon: BookOpen },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 

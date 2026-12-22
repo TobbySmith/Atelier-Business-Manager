@@ -18,6 +18,7 @@ import { TaxView } from './components/TaxView';
 import { TransactionsView } from './components/TransactionsView';
 import { ReportsView } from './components/ReportsView';
 import { IncomeStatementView } from './components/IncomeStatementView';
+import { BalanceSheetView } from './components/BalanceSheetView';
 import { SettingsView } from './components/SettingsView';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PinLockScreen } from './components/PinLockScreen';
@@ -63,6 +64,8 @@ const CompanyWorkspaceShell: React.FC = () => {
         return <ReportsView />;
       case 'income-statement':
         return <IncomeStatementView />;
+      case 'balance-sheet':
+        return <BalanceSheetView />;
       case 'settings':
         return <SettingsView />;
       default:

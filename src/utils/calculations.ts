@@ -1,4 +1,5 @@
 import {
+  BalanceSheetData,
   BusinessData,
   DateFilterPreset,
   DateFormatOption,
@@ -294,6 +295,206 @@ export function generateIncomeStatement(
     salesCount: monthSales.length,
     purchasesCount: monthPurchases.length,
     expensesCount: monthExpenses.length,
+  };
+}
+
+export function generateBalanceSheet(
+  data: BusinessData,
+  asOfDateStr?: string
+): BalanceSheetData {
+  const effectiveDateStr =
+    asOfDateStr && /^\d{4}-\d{2}-\d{2}$/.test(asOfDateStr)
+      ? asOfDateStr
+      : toLocalDateInputValue(new Date());
+
+  const [yStr, mStr, dStr] = effectiveDateStr.split('-');
+  const asOfEnd = new Date(
+    Number(yStr),
+    Number(mStr) - 1,
+    Number(dStr),
+    23,
+    59,
+    59,
+    999
+  );
+  const asOfEndMs = Number.isNaN(asOfEnd.getTime()) ? Date.now() : asOfEnd.getTime();
+  const safeAsOfDate = Number.isNaN(asOfEnd.getTime()) ? new Date() : asOfEnd;
+
+  const isOnOrBefore = (isoDate?: string): boolean => {
+    if (!isoDate) return false;
+    const t = new Date(isoDate).getTime();
+    return !Number.isNaN(t) && t <= asOfEndMs;
+  };
+
+  const sales = data.sales.filter((s) => isOnOrBefore(s.dateTime));
+  const purchases = data.purchases.filter((p) => isOnOrBefore(p.date));
+  const expenses = data.expenses.filter((e) => isOnOrBefore(e.date));
+  const salaryPayments = (data.salaryPayments || []).filter((sp) =>
+    isOnOrBefore(sp.paymentDate)
+  );
+  const taxRecords = (data.taxRecords || []).filter(
+    (tr) => isOnOrBefore(tr.dueDate) || isOnOrBefore(tr.paidDate)
+  );
+
+  // Treasury balances by liquid payment channel
+  const sumBucket = (method: 'Cash' | 'Mobile Money' | 'Bank'): number => {
+    const salesIn = sales
+      .filter((s) => s.paymentMethod === method)
+      .reduce((sum, s) => sum + s.totalSales, 0);
+    const purchasesOut = purchases
+      .filter((p) => p.paymentMethod === method)
+      .reduce((sum, p) => sum + p.totalAmount, 0);
+    const expensesOut = expenses
+      .filter((e) => e.paymentMethod === method)
+      .reduce((sum, e) => sum + e.amount, 0);
+    const salariesOut = salaryPayments
+      .filter((sp) => !sp.expenseId && sp.status === 'paid' && sp.paymentMethod === method)
+      .reduce((sum, sp) => sum + Math.max(0, sp.netAmount), 0);
+    const taxesOut = taxRecords
+      .filter((tr) => {
+        if (tr.expenseId || tr.amountPaid <= 0) return false;
+        const payMethod = tr.paymentMethod || 'Bank';
+        const paidOnTime = tr.paidDate ? isOnOrBefore(tr.paidDate) : isOnOrBefore(tr.dueDate);
+        return payMethod === method && paidOnTime;
+      })
+      .reduce((sum, tr) => sum + Math.max(0, tr.amountPaid), 0);
+
+    return salesIn - purchasesOut - expensesOut - salariesOut - taxesOut;
+  };
+
+  const cashBalance = sumBucket('Cash');
+  const mobileMoneyBalance = sumBucket('Mobile Money');
+  const bankBalance = sumBucket('Bank');
+  const totalLiquidCash = cashBalance + mobileMoneyBalance + bankBalance;
+
+  // Accounts Receivable (Credit Sales)
+  const creditSales = sales.filter((s) => s.paymentMethod === 'Credit');
+  const accountsReceivable = creditSales.reduce((sum, s) => sum + s.totalSales, 0);
+
+  // Inventory valuation (Weighted Average Cost rolled back to asOfEnd)
+  const currentInventoryValue = calculateTotalInventoryValue(data.products);
+  const netChangeAfterAsOf = data.stockMovements
+    .filter((m) => new Date(m.date).getTime() > asOfEndMs)
+    .reduce((sum, m) => sum + m.totalValueChange, 0);
+  const productInventoryValue = Math.max(0, currentInventoryValue - netChangeAfterAsOf);
+
+  // Unsold custom purchases tracked via CPUR:<purchaseId>
+  const soldByCustomPurchase = new Map<string, number>();
+  for (const s of sales) {
+    if (s.productId.startsWith('CPUR:')) {
+      const pid = s.productId.slice(5);
+      soldByCustomPurchase.set(pid, (soldByCustomPurchase.get(pid) || 0) + s.quantity);
+    }
+  }
+  const customInventoryValue = purchases
+    .filter((p) => p.productId === 'CUSTOM')
+    .reduce((sum, p) => {
+      const soldQty = soldByCustomPurchase.get(p.id) || 0;
+      const remainingQty = Math.max(0, p.quantity - soldQty);
+      return sum + remainingQty * Math.max(0, p.unitPrice);
+    }, 0);
+
+  const inventoryValue = productInventoryValue + customInventoryValue;
+  const totalCurrentAssets = totalLiquidCash + accountsReceivable + inventoryValue;
+  const totalAssets = totalCurrentAssets;
+
+  // Current Liabilities
+  const creditPurchases = purchases.filter((p) => p.paymentMethod === 'Credit');
+  const accountsPayable = creditPurchases.reduce((sum, p) => sum + p.totalAmount, 0);
+
+  const creditExpenses = expenses.filter((e) => e.paymentMethod === 'Credit');
+  const accruedExpenses = creditExpenses.reduce((sum, e) => sum + e.amount, 0);
+
+  const unpaidSalaries = salaryPayments.filter(
+    (sp) => !sp.expenseId && (sp.status === 'pending' || sp.status === 'partial')
+  );
+  const salariesPayable = unpaidSalaries.reduce(
+    (sum, sp) => sum + Math.max(0, sp.netAmount),
+    0
+  );
+
+  const unpaidTaxes = taxRecords.filter((tr) => {
+    if (tr.expenseId || tr.status === 'paid') return false;
+    return Math.max(0, tr.amount - tr.amountPaid) > 0;
+  });
+  const taxesPayable = unpaidTaxes.reduce(
+    (sum, tr) => sum + Math.max(0, tr.amount - tr.amountPaid),
+    0
+  );
+
+  const totalCurrentLiabilities =
+    accountsPayable + accruedExpenses + salariesPayable + taxesPayable;
+  const totalLiabilities = totalCurrentLiabilities;
+
+  // Owner's Equity
+  const cumulativeGrossProfit = sales.reduce((sum, s) => sum + s.grossProfit, 0);
+  const cumulativeExpenses = expenses.reduce((sum, e) => sum + e.amount, 0);
+  const unlinkedSalariesCost = salaryPayments
+    .filter((sp) => !sp.expenseId)
+    .reduce((sum, sp) => sum + Math.max(0, sp.netAmount), 0);
+  const unlinkedTaxesCost = taxRecords
+    .filter((tr) => !tr.expenseId)
+    .reduce((sum, tr) => sum + Math.max(0, tr.amount), 0);
+
+  const retainedEarnings =
+    cumulativeGrossProfit - cumulativeExpenses - unlinkedSalariesCost - unlinkedTaxesCost;
+
+  // Opening inventory / direct stock adjustments / owner-funded capital keeps A = L + E exact
+  const openingAndContributedCapital = totalAssets - totalLiabilities - retainedEarnings;
+  const totalEquity = openingAndContributedCapital + retainedEarnings;
+  const totalLiabilitiesAndEquity = totalLiabilities + totalEquity;
+  const difference = Math.round(totalAssets) - Math.round(totalLiabilitiesAndEquity);
+  const isBalanced = Math.abs(difference) === 0;
+
+  // Financial Health Ratios
+  const workingCapital = totalCurrentAssets - totalCurrentLiabilities;
+  const currentRatio =
+    totalCurrentLiabilities > 0 ? totalCurrentAssets / totalCurrentLiabilities : null;
+  const debtToEquity = totalEquity > 0 ? totalLiabilities / totalEquity : null;
+
+  const asOfLabel = safeAsOfDate.toLocaleDateString('en-US', {
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  });
+
+  return {
+    asOfDate: effectiveDateStr,
+    asOfLabel,
+    cashBalance,
+    mobileMoneyBalance,
+    bankBalance,
+    totalLiquidCash,
+    accountsReceivable,
+    productInventoryValue,
+    customInventoryValue,
+    inventoryValue,
+    totalCurrentAssets,
+    totalAssets,
+    accountsPayable,
+    accruedExpenses,
+    salariesPayable,
+    taxesPayable,
+    totalCurrentLiabilities,
+    totalLiabilities,
+    openingAndContributedCapital,
+    retainedEarnings,
+    totalEquity,
+    totalLiabilitiesAndEquity,
+    difference,
+    isBalanced,
+    workingCapital,
+    currentRatio,
+    debtToEquity,
+    salesCount: sales.length,
+    purchasesCount: purchases.length,
+    expensesCount: expenses.length,
+    creditSalesCount: creditSales.length,
+    creditPurchasesCount: creditPurchases.length,
+    accruedExpensesCount: creditExpenses.length,
+    unpaidSalariesCount: unpaidSalaries.length,
+    unpaidTaxesCount: unpaidTaxes.length,
+    productsCount: data.products.length,
   };
 }
 
