@@ -121,6 +121,19 @@ export default defineConfig(() => {
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
           }
+          // VitePWA injects <link rel="manifest" href="/manifest.webmanifest"> into every HTML entry.
+          // Strip it from dist/admin.html so the Admin Console exclusively uses /admin-manifest.webmanifest.
+          const distAdminHtml = path.resolve(distDir, 'admin.html');
+          if (fs.existsSync(distAdminHtml)) {
+            const html = fs.readFileSync(distAdminHtml, 'utf-8');
+            const cleaned = html.replace(
+              /<link\s+rel=["']manifest["']\s+href=["']\/manifest\.webmanifest["']\s*\/?>/gi,
+              ''
+            );
+            if (cleaned !== html) {
+              fs.writeFileSync(distAdminHtml, cleaned, 'utf-8');
+            }
+          }
         },
       },
     ],

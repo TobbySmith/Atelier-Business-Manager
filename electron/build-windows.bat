@@ -17,6 +17,7 @@ if exist "electron\dist" rmdir /S /Q "electron\dist"
 xcopy /E /I /Y "dist" "electron\dist\" >nul
 copy /Y "public\atelier-icon-512.png" "electron\icon.png" >nul
 copy /Y "public\atelier-admin-icon-512.png" "electron\admin-icon.png" >nul
+copy /Y "public\atelier-admin-favicon.ico" "electron\admin-icon.ico" >nul
 call node scripts\build-ota-bundle.mjs --build-meta-only
 if errorlevel 1 exit /b 1
 

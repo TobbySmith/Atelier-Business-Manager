@@ -14,6 +14,7 @@
     "offline.html",
     "supabase-config.html",
     "package.json",
+    "admin-icon.ico",
     "admin-icon.png"
   ],
   "extraResources": [
@@ -37,7 +38,7 @@
         "arch": ["x64"]
       }
     ],
-    "icon": "admin-icon.png",
+    "icon": "admin-icon.ico",
     "artifactName": "Atelier-Admin-Console-Setup-${version}.${ext}"
   },
   "nsis": {
@@ -46,6 +47,9 @@
     "allowToChangeInstallationDirectory": true,
     "createDesktopShortcut": true,
     "createStartMenuShortcut": true,
+    "installerIcon": "admin-icon.ico",
+    "uninstallerIcon": "admin-icon.ico",
+    "installerHeaderIcon": "admin-icon.ico",
     "shortcutName": "Atelier Admin Console",
     "uninstallDisplayName": "Atelier Admin Console"
   }

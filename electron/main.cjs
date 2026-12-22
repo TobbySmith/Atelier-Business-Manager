@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, ipcMain, shell, dialog, session } = require('electron');
+const { app, BrowserWindow, Menu, ipcMain, shell, dialog, session, nativeImage } = require('electron');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -15,6 +15,11 @@ const OTA_POLL_INTERVAL_MS = 60 * 1000;
 const pkg = require('./package.json');
 const IS_ADMIN_APP =
   process.argv.includes('--admin') || pkg.atelierMode === 'admin';
+if (process.platform === 'win32' && typeof app.setAppUserModelId === 'function') {
+  app.setAppUserModelId(
+    IS_ADMIN_APP ? 'rw.atelier.adminconsole' : 'rw.atelier.businessmanager'
+  );
+}
 
 let mainWindow = null;
 let adminWindow = null;
@@ -908,10 +913,21 @@ function buildTargetUrl(baseUrl, mode) {
 
 function getIconPath(mode = 'company') {
   if (mode === 'admin') {
-    const localAdminIcon = path.join(__dirname, 'admin-icon.png');
-    if (fs.existsSync(localAdminIcon)) return localAdminIcon;
-    const publicAdminIcon = path.join(__dirname, '..', 'public', 'atelier-admin-icon-512.png');
-    if (fs.existsSync(publicAdminIcon)) return publicAdminIcon;
+    const candidates =
+      process.platform === 'win32'
+        ? [
+            path.join(__dirname, 'admin-icon.ico'),
+            path.join(__dirname, 'admin-icon.png'),
+            path.join(__dirname, '..', 'public', 'atelier-admin-favicon.ico'),
+            path.join(__dirname, '..', 'public', 'atelier-admin-icon-512.png'),
+          ]
+        : [
+            path.join(__dirname, 'admin-icon.png'),
+            path.join(__dirname, '..', 'public', 'atelier-admin-icon-512.png'),
+          ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) return c;
+    }
   }
   const localIcon = path.join(__dirname, 'icon.png');
   if (fs.existsSync(localIcon)) return localIcon;
@@ -983,6 +999,7 @@ function attachWindowHandlers(win, mode) {
 
 async function createAppWindow(mode = 'company') {
   const isAdmin = mode === 'admin';
+  const iconPath = getIconPath(mode);
   const win = new BrowserWindow({
     width: isAdmin ? 1360 : 1280,
     height: isAdmin ? 860 : 820,
@@ -990,7 +1007,7 @@ async function createAppWindow(mode = 'company') {
     minHeight: 520,
     title: isAdmin ? 'Atelier Admin Console' : 'Atelier Business Manager',
     backgroundColor: '#090909',
-    icon: getIconPath(mode),
+    icon: iconPath,
     autoHideMenuBar: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
@@ -1000,6 +1017,14 @@ async function createAppWindow(mode = 'company') {
       partition: isAdmin ? 'persist:atelier-admin' : 'persist:atelier',
     },
   });
+  if (iconPath && process.platform === 'win32') {
+    try {
+      const img = nativeImage.createFromPath(iconPath);
+      if (!img.isEmpty()) win.setIcon(img);
+    } catch {
+      // ignore if icon could not be loaded dynamically
+    }
+  }
 
   attachWindowHandlers(win, mode);
 
