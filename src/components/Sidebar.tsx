@@ -75,9 +75,14 @@ export const Sidebar: React.FC = () => {
       : `Trial · ${subscription.daysRemaining}d left`
     : 'Plan & Billing';
 
-  const sixMoK = Math.round(((subscription?.config.sixMonthPriceRwf ?? 100_000) / 1000));
-  const yrK = Math.round(((subscription?.config.yearlyPriceRwf ?? 250_000) / 1000));
-  const billingRateLabel = `${sixMoK}k/6m · ${yrK}k/yr`;
+  const formatShortK = (v: number) => {
+    const k = v / 1000;
+    return Number.isInteger(k) ? `${k}k` : `${Number(k.toFixed(1))}k`;
+  };
+  const moK = formatShortK(subscription?.config.monthlyPriceRwf ?? 2_500);
+  const sixMoK = formatShortK(subscription?.config.sixMonthPriceRwf ?? 15_000);
+  const yrK = formatShortK(subscription?.config.yearlyPriceRwf ?? 30_000);
+  const billingRateLabel = `${moK}/1m · ${sixMoK}/6m · ${yrK}/yr`;
 
   return (
     <aside className="no-print hidden lg:flex lg:w-[264px] lg:shrink-0 lg:flex-col lg:fixed lg:inset-y-0 lg:left-0 bg-[#090909] text-[#FFFFFF] border-r border-[#D4AF37]/25 z-30">

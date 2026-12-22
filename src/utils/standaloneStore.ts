@@ -11,9 +11,9 @@ const STANDALONE_PAYMENTS_KEY = 'atelier_standalone_payments_v1';
 const STANDALONE_PIN_KEY = 'atelier_standalone_pin_v1';
 const SYNC_SERVER_URL_KEY = 'atelier_sync_server_url_v1';
 
-const DEFAULT_SIX_MONTH_RWF = 100_000;
-const DEFAULT_YEARLY_RWF = 250_000;
-const DEFAULT_MONTHLY_RWF = 10_000;
+const DEFAULT_SIX_MONTH_RWF = 15_000;
+const DEFAULT_YEARLY_RWF = 30_000;
+const DEFAULT_MONTHLY_RWF = 2_500;
 const DEFAULT_TRIAL_DAYS = 30;
 
 interface StandaloneCompany {
@@ -278,8 +278,8 @@ export async function saveStandaloneDefaultPin(pin: string): Promise<void> {
       currency: 'RWF',
       salt,
       pinHash: hash,
-      planName: '6 Months Plan',
-      monthlyFeeRwf: DEFAULT_SIX_MONTH_RWF,
+      planName: '1 Month Plan',
+      monthlyFeeRwf: DEFAULT_MONTHLY_RWF,
       status: 'trial',
       trialStartedAt: nowIso,
       trialEndsAt: trialEnd,
@@ -330,8 +330,8 @@ export async function registerStandaloneCompany(input: {
     currency: (input.currency || 'RWF').toUpperCase(),
     salt,
     pinHash,
-    planName: '6 Months Plan',
-    monthlyFeeRwf: DEFAULT_SIX_MONTH_RWF,
+    planName: '1 Month Plan',
+    monthlyFeeRwf: DEFAULT_MONTHLY_RWF,
     status: 'trial',
     trialStartedAt: nowIso,
     trialEndsAt: trialEnd,
@@ -476,8 +476,8 @@ export function getStandaloneSubscriptionView(companyId: string): CompanySubscri
       currency: 'RWF',
       salt: '',
       pinHash: '',
-      planName: '6 Months Plan',
-      monthlyFeeRwf: DEFAULT_SIX_MONTH_RWF,
+      planName: '1 Month Plan',
+      monthlyFeeRwf: DEFAULT_MONTHLY_RWF,
       status: 'trial',
       trialStartedAt: nowIso,
       trialEndsAt: trialEnd,
@@ -529,14 +529,24 @@ export function getStandaloneSubscriptionView(companyId: string): CompanySubscri
   };
 }
 
-export function selectStandalonePlan(companyId: string, monthsCovered: 6 | 12): CompanySubscriptionView {
+export function selectStandalonePlan(companyId: string, monthsCovered: 1 | 6 | 12): CompanySubscriptionView {
   const companies = loadStandaloneCompanies();
   const idx = companies.findIndex((c) => c.id === companyId);
   if (idx >= 0) {
     companies[idx] = {
       ...companies[idx],
-      planName: monthsCovered === 12 ? '1 Year Plan' : '6 Months Plan',
-      monthlyFeeRwf: monthsCovered === 12 ? DEFAULT_YEARLY_RWF : DEFAULT_SIX_MONTH_RWF,
+      planName:
+        monthsCovered === 12
+          ? '1 Year Plan'
+          : monthsCovered === 6
+          ? '6 Months Plan'
+          : '1 Month Plan',
+      monthlyFeeRwf:
+        monthsCovered === 12
+          ? DEFAULT_YEARLY_RWF
+          : monthsCovered === 6
+          ? DEFAULT_SIX_MONTH_RWF
+          : DEFAULT_MONTHLY_RWF,
       updatedAt: new Date().toISOString(),
     };
     saveStandaloneCompanies(companies);
@@ -574,7 +584,12 @@ export function submitStandalonePayment(
   }
 ): CompanySubscriptionView {
   const view = getStandaloneSubscriptionView(companyId);
-  const amountRwf = input.monthsCovered === 12 ? DEFAULT_YEARLY_RWF : DEFAULT_SIX_MONTH_RWF;
+  const amountRwf =
+    input.monthsCovered === 12
+      ? DEFAULT_YEARLY_RWF
+      : input.monthsCovered === 6
+      ? DEFAULT_SIX_MONTH_RWF
+      : DEFAULT_MONTHLY_RWF;
   const nowIso = new Date().toISOString();
   const payment: SubscriptionPayment = {
     id: `PAY-${Date.now().toString(36).toUpperCase()}`,

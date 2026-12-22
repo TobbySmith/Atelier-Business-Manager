@@ -27,6 +27,7 @@ import {
   buildCompanySubscriptionView,
   computeAdminAnalytics,
   DEFAULT_ACTIVE_COMPANY_ID,
+  DEFAULT_MONTHLY_PRICE_RWF,
   DEFAULT_SIX_MONTH_PRICE_RWF,
   DEFAULT_YEARLY_PRICE_RWF,
   generatePaymentId,
@@ -2513,8 +2514,8 @@ async function startServer(): Promise<void> {
           passwordHash,
           hasPassword: true,
           phone,
-          planName: '6 Months Plan',
-          monthlyFeeRwf: Number(current.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF),
+          planName: '1 Month Plan',
+          monthlyFeeRwf: Number(current.config.monthlyPriceRwf || DEFAULT_MONTHLY_PRICE_RWF),
           status: 'trial',
           trialStartedAt: nowIso,
           trialEndsAt: trialEndsIso,
@@ -3048,11 +3049,11 @@ async function startServer(): Promise<void> {
     try {
       const companyId = getReqCompanyId(req);
       const monthsRaw = Number(req.body?.monthsCovered);
-      if (monthsRaw !== 6 && monthsRaw !== 12) {
-        res.status(400).json({ error: 'Select a valid plan: 6 Months or 1 Year.' });
+      if (monthsRaw !== 1 && monthsRaw !== 6 && monthsRaw !== 12) {
+        res.status(400).json({ error: 'Select a valid plan: 1 Month, 6 Months, or 1 Year.' });
         return;
       }
-      const monthsCovered = monthsRaw as 6 | 12;
+      const monthsCovered = monthsRaw as 1 | 6 | 12;
       const { state } = await platformStore.mutate((current) => {
         const idx = current.companies.findIndex((c) => c.id === companyId);
         if (idx < 0) {
@@ -3061,8 +3062,11 @@ async function startServer(): Promise<void> {
         const fee =
           monthsCovered === 12
             ? Number(current.config.yearlyPriceRwf || DEFAULT_YEARLY_PRICE_RWF)
-            : Number(current.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF);
-        const planName = monthsCovered === 12 ? '1 Year Plan' : '6 Months Plan';
+            : monthsCovered === 6
+            ? Number(current.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF)
+            : Number(current.config.monthlyPriceRwf || DEFAULT_MONTHLY_PRICE_RWF);
+        const planName =
+          monthsCovered === 12 ? '1 Year Plan' : monthsCovered === 6 ? '6 Months Plan' : '1 Month Plan';
         const nextCompanies = [...current.companies];
         nextCompanies[idx] = {
           ...current.companies[idx],
@@ -3149,10 +3153,10 @@ async function startServer(): Promise<void> {
           : '';
       const notes =
         typeof req.body?.notes === 'string' ? req.body.notes.trim().slice(0, 240) : undefined;
-      const monthsRaw = Number(req.body?.monthsCovered ?? 6);
-      if (monthsRaw !== 6 && monthsRaw !== 12) {
+      const monthsRaw = Number(req.body?.monthsCovered ?? 1);
+      if (monthsRaw !== 1 && monthsRaw !== 6 && monthsRaw !== 12) {
         res.status(400).json({
-          error: 'Please select a valid subscription plan: 6 Months (100,000 RWF) or 1 Year (250,000 RWF).',
+          error: 'Please select a valid subscription plan: 1 Month, 6 Months, or 1 Year.',
         });
         return;
       }
@@ -3172,7 +3176,9 @@ async function startServer(): Promise<void> {
         const expectedAmount =
           monthsCovered === 12
             ? Number(current.config.yearlyPriceRwf || DEFAULT_YEARLY_PRICE_RWF)
-            : Number(current.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF);
+            : monthsCovered === 6
+            ? Number(current.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF)
+            : Number(current.config.monthlyPriceRwf || DEFAULT_MONTHLY_PRICE_RWF);
         const nowIso = new Date().toISOString();
         const payment: SubscriptionPayment = {
           id: generatePaymentId(),
@@ -3193,7 +3199,12 @@ async function startServer(): Promise<void> {
           c.id === company.id
             ? {
                 ...c,
-                planName: monthsCovered === 12 ? '1 Year Plan' : '6 Months Plan',
+                planName:
+                  monthsCovered === 12
+                    ? '1 Year Plan'
+                    : monthsCovered === 6
+                    ? '6 Months Plan'
+                    : '1 Month Plan',
                 monthlyFeeRwf: expectedAmount,
                 updatedAt: nowIso,
               }
@@ -3404,11 +3415,11 @@ async function startServer(): Promise<void> {
       const trialDays = Number.isFinite(trialDaysRaw) && trialDaysRaw >= 0 && trialDaysRaw <= 365
         ? Math.round(trialDaysRaw)
         : 30;
-      const monthlyFeeRaw = Number(req.body?.monthlyFeeRwf ?? 10_000);
+      const monthlyFeeRaw = Number(req.body?.monthlyFeeRwf ?? DEFAULT_MONTHLY_PRICE_RWF);
       const monthlyFeeRwf =
         Number.isFinite(monthlyFeeRaw) && monthlyFeeRaw >= 0 && monthlyFeeRaw <= 10_000_000
           ? Math.round(monthlyFeeRaw)
-          : 10_000;
+          : DEFAULT_MONTHLY_PRICE_RWF;
       const rawStatus = typeof req.body?.status === 'string' ? req.body.status : 'trial';
       const status: SubscriptionStatus = (
         ['trial', 'active', 'expired', 'cancelled', 'suspended'].includes(rawStatus)
@@ -3447,7 +3458,7 @@ async function startServer(): Promise<void> {
           passwordHash,
           hasPassword: Boolean(passwordHash),
           phone,
-          planName: 'Monthly Standard',
+          planName: '1 Month Plan',
           monthlyFeeRwf,
           status,
           trialStartedAt: createdIso,
@@ -3738,10 +3749,14 @@ async function startServer(): Promise<void> {
   app.post('/api/admin/payments', requireAdmin, async (req, res) => {
     try {
       const companyId = typeof req.body?.companyId === 'string' ? req.body.companyId.trim() : '';
-      const monthsRaw = Number(req.body?.monthsCovered ?? 6);
-      const monthsCovered = Number.isInteger(monthsRaw) && monthsRaw >= 1 && monthsRaw <= 24 ? monthsRaw : 6;
+      const monthsRaw = Number(req.body?.monthsCovered ?? 1);
+      const monthsCovered = Number.isInteger(monthsRaw) && monthsRaw >= 1 && monthsRaw <= 24 ? monthsRaw : 1;
       const defaultPlanAmount =
-        monthsCovered === 12 ? DEFAULT_YEARLY_PRICE_RWF : DEFAULT_SIX_MONTH_PRICE_RWF;
+        monthsCovered === 12
+          ? DEFAULT_YEARLY_PRICE_RWF
+          : monthsCovered === 6
+          ? DEFAULT_SIX_MONTH_PRICE_RWF
+          : DEFAULT_MONTHLY_PRICE_RWF;
       const amountRaw = Number(req.body?.amountRwf ?? defaultPlanAmount);
       const amountRwf = Number.isFinite(amountRaw) && amountRaw > 0 && amountRaw <= 50_000_000
         ? Math.round(amountRaw)
@@ -3810,6 +3825,8 @@ async function startServer(): Promise<void> {
               ? '1 Year Plan'
               : monthsCovered === 6
               ? '6 Months Plan'
+              : monthsCovered === 1
+              ? '1 Month Plan'
               : `${monthsCovered} Months Plan`,
           monthlyFeeRwf: amountRwf,
           currentPeriodEndsAt: nextEndIso,
@@ -3881,6 +3898,8 @@ async function startServer(): Promise<void> {
                   ? '1 Year Plan'
                   : payment.monthsCovered === 6
                   ? '6 Months Plan'
+                  : payment.monthsCovered === 1
+                  ? '1 Month Plan'
                   : `${payment.monthsCovered} Months Plan`,
               monthlyFeeRwf: payment.amountRwf,
               currentPeriodEndsAt: nextEndIso,
@@ -4008,6 +4027,8 @@ async function startServer(): Promise<void> {
               ? '1 Year Plan'
               : monthsCovered === 6
               ? '6 Months Plan'
+              : monthsCovered === 1
+              ? '1 Month Plan'
               : `${monthsCovered} Months Plan`;
           nextCompanies = [...current.companies];
           if (status === 'verified' && existing.status !== 'verified') {

@@ -11,9 +11,9 @@
 create table if not exists public.platform_config (
   id text primary key,
   system_name text not null default 'Atelier Business Manager',
-  monthly_price_rwf numeric not null default 10000,
-  six_month_price_rwf numeric not null default 100000,
-  yearly_price_rwf numeric not null default 250000,
+  monthly_price_rwf numeric not null default 2500,
+  six_month_price_rwf numeric not null default 15000,
+  yearly_price_rwf numeric not null default 30000,
   trial_days integer not null default 30,
   momo_payment_number text not null default '+250793415218',
   momo_account_name text not null default 'Atelier Business Manager',
@@ -21,13 +21,24 @@ create table if not exists public.platform_config (
 );
 
 alter table public.platform_config
-  add column if not exists six_month_price_rwf numeric not null default 100000;
+  add column if not exists six_month_price_rwf numeric not null default 15000;
 alter table public.platform_config
-  add column if not exists yearly_price_rwf numeric not null default 250000;
+  add column if not exists yearly_price_rwf numeric not null default 30000;
 
 insert into public.platform_config (id)
 values ('default')
 on conflict (id) do nothing;
+
+-- Auto-migrate exact legacy default prices to the updated 1m/6m/1y pricing
+update public.platform_config
+set monthly_price_rwf = 2500,
+    six_month_price_rwf = 15000,
+    yearly_price_rwf = 30000,
+    updated_at = now()
+where id = 'default'
+  and monthly_price_rwf = 10000
+  and six_month_price_rwf = 100000
+  and yearly_price_rwf = 250000;
 
 -- 2. Companies / Tenants table (login credentials + subscription tracking)
 create table if not exists public.platform_companies (
@@ -37,8 +48,8 @@ create table if not exists public.platform_companies (
   login_email text,
   password_hash text,
   phone text not null default '',
-  plan_name text not null default 'Monthly Standard',
-  monthly_fee_rwf numeric not null default 10000,
+  plan_name text not null default '1 Month Plan',
+  monthly_fee_rwf numeric not null default 2500,
   status text not null default 'trial',
   trial_started_at text not null,
   trial_ends_at text not null,

@@ -191,7 +191,7 @@ interface BusinessContextValue {
   billingModalOpen: boolean;
   setBillingModalOpen: (open: boolean) => void;
   refreshSubscription: () => Promise<void>;
-  selectSubscriptionPlan: (monthsCovered: 6 | 12) => Promise<void>;
+  selectSubscriptionPlan: (monthsCovered: 1 | 6 | 12) => Promise<void>;
   cancelSubscription: (reason?: string) => Promise<ActionResult>;
   submitSubscriptionPayment: (input: {
     referenceCode?: string;
@@ -1027,7 +1027,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, []);
 
-  const selectSubscriptionPlan = useCallback(async (monthsCovered: 6 | 12) => {
+  const selectSubscriptionPlan = useCallback(async (monthsCovered: 1 | 6 | 12) => {
     if (isOfflineStandaloneMode()) {
       setSubscription(selectStandalonePlan(activeCompanyIdRef.current, monthsCovered));
       return;

@@ -25,7 +25,7 @@ export const SubscriptionPaywallModal: React.FC = () => {
     refreshSubscription,
   } = useBusiness();
 
-  const [monthsCovered, setMonthsCovered] = useState<6 | 12>(6);
+  const [monthsCovered, setMonthsCovered] = useState<1 | 6 | 12>(1);
   const [method, setMethod] = useState<BillingPaymentMethod>('MTN MoMo');
   const [payerPhone, setPayerPhone] = useState<string>('');
   const [referenceCode, setReferenceCode] = useState<string>('');
@@ -41,13 +41,22 @@ export const SubscriptionPaywallModal: React.FC = () => {
   useEffect(() => {
     if (!subscription) return;
     const planLower = (subscription.company.planName || '').toLowerCase();
-    const yearly = Number(subscription.config.yearlyPriceRwf || 250_000);
+    const yearly = Number(subscription.config.yearlyPriceRwf || 30_000);
+    const sixMo = Number(subscription.config.sixMonthPriceRwf || 15_000);
     if (planLower.includes('year') || Number(subscription.company.monthlyFeeRwf) === yearly) {
       setMonthsCovered(12);
-    } else if (planLower.includes('6 month')) {
+    } else if (planLower.includes('6 month') || Number(subscription.company.monthlyFeeRwf) === sixMo) {
       setMonthsCovered(6);
+    } else if (planLower.includes('1 month') || planLower.includes('month')) {
+      setMonthsCovered(1);
     }
-  }, [subscription?.company.id, subscription?.company.planName, subscription?.company.monthlyFeeRwf, subscription?.config.yearlyPriceRwf]);
+  }, [
+    subscription?.company.id,
+    subscription?.company.planName,
+    subscription?.company.monthlyFeeRwf,
+    subscription?.config.sixMonthPriceRwf,
+    subscription?.config.yearlyPriceRwf,
+  ]);
 
   if (!subscription) {
     if (!billingModalOpen) return null;
@@ -90,9 +99,11 @@ export const SubscriptionPaywallModal: React.FC = () => {
 
   if (!isOpen) return null;
 
-  const sixMonthPrice = Number(subscription.config.sixMonthPriceRwf || 100_000);
-  const yearlyPrice = Number(subscription.config.yearlyPriceRwf || 250_000);
-  const totalDue = monthsCovered === 12 ? yearlyPrice : sixMonthPrice;
+  const monthlyPrice = Number(subscription.config.monthlyPriceRwf || 2_500);
+  const sixMonthPrice = Number(subscription.config.sixMonthPriceRwf || 15_000);
+  const yearlyPrice = Number(subscription.config.yearlyPriceRwf || 30_000);
+  const totalDue =
+    monthsCovered === 12 ? yearlyPrice : monthsCovered === 6 ? sixMonthPrice : monthlyPrice;
   const momoNumber = subscription.config.momoPaymentNumber || '+250793415218';
   const systemName = subscription.config.systemName || 'Atelier Business Manager';
   const endDateStr = new Date(
@@ -203,7 +214,7 @@ export const SubscriptionPaywallModal: React.FC = () => {
                   {momoNumber}
                 </p>
                 <p className="text-[11px] text-[#090909]/60 dark:text-[#FFFFFF]/60">
-                  {subscription.config.momoAccountName} · {formatRwf(sixMonthPrice)} / 6m · {formatRwf(yearlyPrice)} / yr
+                  {subscription.config.momoAccountName} · {formatRwf(monthlyPrice)} / 1m · {formatRwf(sixMonthPrice)} / 6m · {formatRwf(yearlyPrice)} / yr
                 </p>
               </div>
             </div>
@@ -241,14 +252,42 @@ export const SubscriptionPaywallModal: React.FC = () => {
               <p className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
                 Choose Subscription Plan
               </p>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMonthsCovered(1);
+                    void selectSubscriptionPlan(1);
+                  }}
+                  className={`rounded-xl border-2 p-3 text-left transition-all ${
+                    monthsCovered === 1
+                      ? 'border-[#D4AF37] bg-[#D4AF37]/10'
+                      : 'border-[#090909]/12 dark:border-[#FFFFFF]/12 hover:border-[#D4AF37]/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                      1 Month
+                    </span>
+                    <span className={`h-4 w-4 shrink-0 rounded-full border-2 flex items-center justify-center ${monthsCovered === 1 ? 'border-[#D4AF37] bg-[#D4AF37]' : 'border-[#090909]/30 dark:border-[#FFFFFF]/30'}`}>
+                      {monthsCovered === 1 && <Check className="h-2.5 w-2.5 text-[#090909]" />}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 font-mono text-base font-bold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
+                    {formatRwf(monthlyPrice)}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#090909]/60 dark:text-[#FFFFFF]/60">
+                    1 month access
+                  </p>
+                </button>
+
                 <button
                   type="button"
                   onClick={() => {
                     setMonthsCovered(6);
                     void selectSubscriptionPlan(6);
                   }}
-                  className={`rounded-xl border-2 p-3.5 text-left transition-all ${
+                  className={`rounded-xl border-2 p-3 text-left transition-all ${
                     monthsCovered === 6
                       ? 'border-[#D4AF37] bg-[#D4AF37]/10'
                       : 'border-[#090909]/12 dark:border-[#FFFFFF]/12 hover:border-[#D4AF37]/50'
@@ -256,17 +295,17 @@ export const SubscriptionPaywallModal: React.FC = () => {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
-                      6 Months Plan
+                      6 Months
                     </span>
-                    <span className={`h-4 w-4 rounded-full border-2 flex items-center justify-center ${monthsCovered === 6 ? 'border-[#D4AF37] bg-[#D4AF37]' : 'border-[#090909]/30 dark:border-[#FFFFFF]/30'}`}>
+                    <span className={`h-4 w-4 shrink-0 rounded-full border-2 flex items-center justify-center ${monthsCovered === 6 ? 'border-[#D4AF37] bg-[#D4AF37]' : 'border-[#090909]/30 dark:border-[#FFFFFF]/30'}`}>
                       {monthsCovered === 6 && <Check className="h-2.5 w-2.5 text-[#090909]" />}
                     </span>
                   </div>
-                  <p className="mt-1.5 font-mono text-lg font-bold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
+                  <p className="mt-1.5 font-mono text-base font-bold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
                     {formatRwf(sixMonthPrice)}
                   </p>
                   <p className="mt-0.5 text-[11px] text-[#090909]/60 dark:text-[#FFFFFF]/60">
-                    Full access for 6 months
+                    6 months access
                   </p>
                 </button>
 
@@ -276,7 +315,7 @@ export const SubscriptionPaywallModal: React.FC = () => {
                     setMonthsCovered(12);
                     void selectSubscriptionPlan(12);
                   }}
-                  className={`rounded-xl border-2 p-3.5 text-left transition-all ${
+                  className={`rounded-xl border-2 p-3 text-left transition-all ${
                     monthsCovered === 12
                       ? 'border-[#D4AF37] bg-[#D4AF37]/10'
                       : 'border-[#090909]/12 dark:border-[#FFFFFF]/12 hover:border-[#D4AF37]/50'
@@ -284,17 +323,17 @@ export const SubscriptionPaywallModal: React.FC = () => {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[#090909] dark:text-[#FFFFFF]">
-                      1 Year Plan
+                      1 Year
                     </span>
-                    <span className={`h-4 w-4 rounded-full border-2 flex items-center justify-center ${monthsCovered === 12 ? 'border-[#D4AF37] bg-[#D4AF37]' : 'border-[#090909]/30 dark:border-[#FFFFFF]/30'}`}>
+                    <span className={`h-4 w-4 shrink-0 rounded-full border-2 flex items-center justify-center ${monthsCovered === 12 ? 'border-[#D4AF37] bg-[#D4AF37]' : 'border-[#090909]/30 dark:border-[#FFFFFF]/30'}`}>
                       {monthsCovered === 12 && <Check className="h-2.5 w-2.5 text-[#090909]" />}
                     </span>
                   </div>
-                  <p className="mt-1.5 font-mono text-lg font-bold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
+                  <p className="mt-1.5 font-mono text-base font-bold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
                     {formatRwf(yearlyPrice)}
                   </p>
                   <p className="mt-0.5 text-[11px] text-[#090909]/60 dark:text-[#FFFFFF]/60">
-                    Full access for 12 months
+                    12 months access
                   </p>
                 </button>
               </div>

@@ -29,6 +29,8 @@ import {
   LogOut,
   Monitor,
   Plus,
+  Power,
+  PowerOff,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -188,14 +190,14 @@ export const AdminDashboardView: React.FC = () => {
   const [newCompPhone, setNewCompPhone] = useState('');
   const [newCompPassword, setNewCompPassword] = useState('');
   const [newCompTrialDays, setNewCompTrialDays] = useState('30');
-  const [newCompFee, setNewCompFee] = useState('10000');
+  const [newCompFee, setNewCompFee] = useState('2500');
   const [newCompStatus, setNewCompStatus] = useState<SubscriptionStatus>('trial');
   const [newCompError, setNewCompError] = useState<string | null>(null);
 
   // Record Payment form
   const [payCompanyId, setPayCompanyId] = useState('');
-  const [payMonths, setPayMonths] = useState('6');
-  const [payAmount, setPayAmount] = useState('100000');
+  const [payMonths, setPayMonths] = useState('1');
+  const [payAmount, setPayAmount] = useState('2500');
   const [payMethod, setPayMethod] = useState<BillingPaymentMethod>('MTN MoMo');
   const [payPhone, setPayPhone] = useState('');
   const [payRef, setPayRef] = useState('');
@@ -203,8 +205,8 @@ export const AdminDashboardView: React.FC = () => {
   const [payError, setPayError] = useState<string | null>(null);
 
   // Edit Payment form
-  const [editPayMonths, setEditPayMonths] = useState('6');
-  const [editPayAmount, setEditPayAmount] = useState('100000');
+  const [editPayMonths, setEditPayMonths] = useState('1');
+  const [editPayAmount, setEditPayAmount] = useState('2500');
   const [editPayMethod, setEditPayMethod] = useState<BillingPaymentMethod>('MTN MoMo');
   const [editPayPhone, setEditPayPhone] = useState('');
   const [editPayRef, setEditPayRef] = useState('');
@@ -214,9 +216,9 @@ export const AdminDashboardView: React.FC = () => {
 
   // Billing Config form
   const [cfgSystemName, setCfgSystemName] = useState('Atelier Business Manager');
-  const [cfgMonthlyPrice, setCfgMonthlyPrice] = useState('10000');
-  const [cfgSixMonthPrice, setCfgSixMonthPrice] = useState('100000');
-  const [cfgYearlyPrice, setCfgYearlyPrice] = useState('250000');
+  const [cfgMonthlyPrice, setCfgMonthlyPrice] = useState('2500');
+  const [cfgSixMonthPrice, setCfgSixMonthPrice] = useState('15000');
+  const [cfgYearlyPrice, setCfgYearlyPrice] = useState('30000');
   const [cfgTrialDays, setCfgTrialDays] = useState('30');
   const [cfgMomoNumber, setCfgMomoNumber] = useState('+250793415218');
   const [cfgMomoName, setCfgMomoName] = useState('Atelier Business Manager');
@@ -252,9 +254,9 @@ export const AdminDashboardView: React.FC = () => {
     if (nextCfgUpdatedAt !== lastConfigUpdatedAtRef.current) {
       lastConfigUpdatedAtRef.current = nextCfgUpdatedAt;
       setCfgSystemName(adminOverview.state.config.systemName);
-      setCfgMonthlyPrice(String(adminOverview.state.config.monthlyPriceRwf));
-      setCfgSixMonthPrice(String(adminOverview.state.config.sixMonthPriceRwf ?? 100_000));
-      setCfgYearlyPrice(String(adminOverview.state.config.yearlyPriceRwf ?? 250_000));
+      setCfgMonthlyPrice(String(adminOverview.state.config.monthlyPriceRwf ?? 2_500));
+      setCfgSixMonthPrice(String(adminOverview.state.config.sixMonthPriceRwf ?? 15_000));
+      setCfgYearlyPrice(String(adminOverview.state.config.yearlyPriceRwf ?? 30_000));
       setCfgTrialDays(String(adminOverview.state.config.trialDays));
       setCfgMomoNumber(adminOverview.state.config.momoPaymentNumber);
       setCfgMomoName(adminOverview.state.config.momoAccountName);
@@ -300,18 +302,18 @@ export const AdminDashboardView: React.FC = () => {
     if (analytics?.planBreakdown && analytics.planBreakdown.length > 0) {
       return analytics.planBreakdown;
     }
-    const yearlyPrice = Number(adminOverview?.state.config.yearlyPriceRwf ?? 250_000);
+    const yearlyPrice = Number(adminOverview?.state.config.yearlyPriceRwf ?? 30_000);
+    const sixMonthPrice = Number(adminOverview?.state.config.sixMonthPriceRwf ?? 15_000);
     const classify = (c: CompanyAccount) => {
-      const eff = effectiveCompanyStatus(c);
       const pl = (c.planName || '').toLowerCase();
       if (pl.includes('year') || Number(c.monthlyFeeRwf) === yearlyPrice) return '1 Year Plan';
-      if (eff === 'trial' && !pl.includes('6 month')) return 'Trial / Default';
-      return '6 Months Plan';
+      if (pl.includes('6 month') || Number(c.monthlyFeeRwf) === sixMonthPrice) return '6 Months Plan';
+      return '1 Month Plan';
     };
     return [
+      { plan: '1 Month Plan', color: '#38BDF8' },
       { plan: '6 Months Plan', color: '#D4AF37' },
       { plan: '1 Year Plan', color: '#16A34A' },
-      { plan: 'Trial / Default', color: '#38BDF8' },
     ].map(({ plan, color }) => {
       const group = companies.filter((c) => classify(c) === plan);
       return {
@@ -332,7 +334,7 @@ export const AdminDashboardView: React.FC = () => {
         color,
       };
     });
-  }, [adminOverview?.state.config.yearlyPriceRwf, analytics?.planBreakdown, companies, payments]);
+  }, [adminOverview?.state.config.sixMonthPriceRwf, adminOverview?.state.config.yearlyPriceRwf, analytics?.planBreakdown, companies, payments]);
 
   const pendingPayments = useMemo(
     () => payments.filter((p) => p.status === 'pending'),
@@ -515,8 +517,8 @@ export const AdminDashboardView: React.FC = () => {
             type="button"
             onClick={() => {
               setPayCompanyId(companies[0]?.id || '');
-              setPayMonths('6');
-              setPayAmount(String(adminOverview?.state.config.sixMonthPriceRwf ?? 100_000));
+              setPayMonths('1');
+              setPayAmount(String(adminOverview?.state.config.monthlyPriceRwf ?? 2_500));
               setPayError(null);
               setRecordPaymentOpen(true);
             }}
@@ -1166,8 +1168,9 @@ export const AdminDashboardView: React.FC = () => {
                     const eff = effectiveCompanyStatus(c);
                     const style = STATUS_STYLES[eff];
                     const dLeft = daysLeftFor(c);
-                    const sixMoFee = Number(adminOverview?.state.config.sixMonthPriceRwf ?? 100_000);
-                    const yearlyFee = Number(adminOverview?.state.config.yearlyPriceRwf ?? 250_000);
+                    const monthlyFee = Number(adminOverview?.state.config.monthlyPriceRwf ?? 2_500);
+                    const sixMoFee = Number(adminOverview?.state.config.sixMonthPriceRwf ?? 15_000);
+                    const yearlyFee = Number(adminOverview?.state.config.yearlyPriceRwf ?? 30_000);
                     const latestPlanPayment = (adminOverview?.state.payments || [])
                       .filter((p) => p.companyId === c.id && p.status !== 'rejected')
                       .sort(
@@ -1176,14 +1179,17 @@ export const AdminDashboardView: React.FC = () => {
                           new Date(a.verifiedAt || a.submittedAt).getTime()
                       )[0];
                     const planLower = (c.planName || '').toLowerCase();
-                    let planFeeLabel = `${formatRwf(sixMoFee)} / 6 mo`;
-                    let planSubLabel = '6 Months Plan';
+                    let planFeeLabel = `${formatRwf(monthlyFee)} / 1 mo`;
+                    let planSubLabel = '1 Month Plan';
                     if (planLower.includes('year') || Number(c.monthlyFeeRwf) === yearlyFee) {
                       planFeeLabel = `${formatRwf(yearlyFee)} / yr`;
                       planSubLabel = '1 Year Plan';
                     } else if (latestPlanPayment) {
                       const m = latestPlanPayment.monthsCovered;
-                      const amt = Number(latestPlanPayment.amountRwf || (m === 12 ? yearlyFee : sixMoFee));
+                      const amt = Number(
+                        latestPlanPayment.amountRwf ||
+                          (m === 12 ? yearlyFee : m === 6 ? sixMoFee : monthlyFee)
+                      );
                       planFeeLabel =
                         m === 12
                           ? `${formatRwf(amt)} / yr`
@@ -1191,7 +1197,13 @@ export const AdminDashboardView: React.FC = () => {
                           ? `${formatRwf(amt)} / 6 mo`
                           : `${formatRwf(amt)} / ${m} mo`;
                       planSubLabel =
-                        m === 12 ? '1 Year Plan' : m === 6 ? '6 Months Plan' : `${m} Months Plan`;
+                        m === 12
+                          ? '1 Year Plan'
+                          : m === 6
+                          ? '6 Months Plan'
+                          : m === 1
+                          ? '1 Month Plan'
+                          : `${m} Months Plan`;
                       if (latestPlanPayment.status === 'pending') {
                         planSubLabel += ' · Pending';
                       }
@@ -1199,8 +1211,8 @@ export const AdminDashboardView: React.FC = () => {
                       planFeeLabel = `${formatRwf(sixMoFee)} / 6 mo`;
                       planSubLabel = '6 Months Plan';
                     } else if (eff === 'trial') {
-                      planFeeLabel = `${formatRwf(sixMoFee)} / 6 mo`;
-                      planSubLabel = 'Trial · Default 6m';
+                      planFeeLabel = `${formatRwf(monthlyFee)} / 1 mo`;
+                      planSubLabel = 'Trial · Default 1m';
                     } else if (dLeft >= 300) {
                       planFeeLabel = `${formatRwf(yearlyFee)} / yr`;
                       planSubLabel = '1 Year Plan';
@@ -1239,6 +1251,31 @@ export const AdminDashboardView: React.FC = () => {
                         </td>
                         <td className="py-3 pl-4 text-right">
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void adminUpdateCompany(c.id, {
+                                  action: eff === 'suspended' ? 'restore' : 'suspend',
+                                })
+                              }
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                                eff === 'suspended'
+                                  ? 'border-[#16A34A]/50 bg-[#16A34A]/15 text-[#16A34A] hover:bg-[#16A34A] hover:text-[#FFFFFF]'
+                                  : 'border-[#DC2626]/45 bg-[#DC2626]/12 text-[#DC2626] hover:bg-[#DC2626] hover:text-[#FFFFFF]'
+                              }`}
+                            >
+                              {eff === 'suspended' ? (
+                                <>
+                                  <Power className="h-3 w-3" />
+                                  Turn On
+                                </>
+                              ) : (
+                                <>
+                                  <PowerOff className="h-3 w-3" />
+                                  Turn Off
+                                </>
+                              )}
+                            </button>
                             <button
                               type="button"
                               onClick={() => void adminUpdateCompany(c.id, { action: 'activate_30d' })}
@@ -1468,7 +1505,7 @@ export const AdminDashboardView: React.FC = () => {
                 Subscription Payment Ledger
               </h2>
               <p className="text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
-                Plans: 6 Months ({formatRwf(adminOverview?.state.config.sixMonthPriceRwf ?? 100_000)}) · 1 Year ({formatRwf(adminOverview?.state.config.yearlyPriceRwf ?? 250_000)})
+                Plans: 1 Month ({formatRwf(adminOverview?.state.config.monthlyPriceRwf ?? 2_500)}) · 6 Months ({formatRwf(adminOverview?.state.config.sixMonthPriceRwf ?? 15_000)}) · 1 Year ({formatRwf(adminOverview?.state.config.yearlyPriceRwf ?? 30_000)})
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
@@ -1662,9 +1699,9 @@ export const AdminDashboardView: React.FC = () => {
             setCfgSaving(true);
             await adminUpdateConfig({
               systemName: cfgSystemName.trim() || 'Atelier Business Manager',
-              monthlyPriceRwf: Number(cfgMonthlyPrice) || 10_000,
-              sixMonthPriceRwf: Number(cfgSixMonthPrice) || 100_000,
-              yearlyPriceRwf: Number(cfgYearlyPrice) || 250_000,
+              monthlyPriceRwf: Number(cfgMonthlyPrice) || 2_500,
+              sixMonthPriceRwf: Number(cfgSixMonthPrice) || 15_000,
+              yearlyPriceRwf: Number(cfgYearlyPrice) || 30_000,
               trialDays: Number(cfgTrialDays) || 30,
               momoPaymentNumber: cfgMomoNumber.trim() || '+250793415218',
               momoAccountName: cfgMomoName.trim() || 'Atelier Business Manager',
@@ -1754,11 +1791,11 @@ export const AdminDashboardView: React.FC = () => {
 
             <div>
               <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
-                Legacy Monthly Fee (RWF)
+                1-Month Plan Price (RWF)
               </label>
               <input
                 type="number"
-                min={0}
+                min={1}
                 value={cfgMonthlyPrice}
                 onChange={(e) => setCfgMonthlyPrice(e.target.value)}
                 required
@@ -2015,7 +2052,7 @@ export const AdminDashboardView: React.FC = () => {
                   phone: newCompPhone.trim(),
                   pin: newCompPassword.trim() || undefined,
                   trialDays: Number(newCompTrialDays) || 30,
-                  monthlyFeeRwf: Number(newCompFee) || 10_000,
+                  monthlyFeeRwf: Number(newCompFee) || 2_500,
                   status: newCompStatus,
                 });
                 if (!res.ok) {
@@ -2160,8 +2197,8 @@ export const AdminDashboardView: React.FC = () => {
                 setPayError(null);
                 const res = await adminRecordPayment({
                   companyId: payCompanyId,
-                  amountRwf: Number(payAmount) || 100_000,
-                  monthsCovered: Number(payMonths) || 6,
+                  amountRwf: Number(payAmount) || 2_500,
+                  monthsCovered: Number(payMonths) || 1,
                   method: payMethod,
                   referenceCode: payRef.trim() || undefined,
                   payerPhone: payPhone.trim() || undefined,
@@ -2204,14 +2241,16 @@ export const AdminDashboardView: React.FC = () => {
                     onChange={(e) => {
                       const m = Number(e.target.value);
                       setPayMonths(e.target.value);
-                      const sixMo = adminOverview?.state.config.sixMonthPriceRwf ?? 100_000;
-                      const yearly = adminOverview?.state.config.yearlyPriceRwf ?? 250_000;
-                      setPayAmount(String(m === 12 ? yearly : sixMo));
+                      const monthly = adminOverview?.state.config.monthlyPriceRwf ?? 2_500;
+                      const sixMo = adminOverview?.state.config.sixMonthPriceRwf ?? 15_000;
+                      const yearly = adminOverview?.state.config.yearlyPriceRwf ?? 30_000;
+                      setPayAmount(String(m === 12 ? yearly : m === 6 ? sixMo : monthly));
                     }}
                     className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono"
                   >
-                    <option value="6">6 Months ({formatRwf(adminOverview?.state.config.sixMonthPriceRwf ?? 100_000)})</option>
-                    <option value="12">1 Year ({formatRwf(adminOverview?.state.config.yearlyPriceRwf ?? 250_000)})</option>
+                    <option value="1">1 Month ({formatRwf(adminOverview?.state.config.monthlyPriceRwf ?? 2_500)})</option>
+                    <option value="6">6 Months ({formatRwf(adminOverview?.state.config.sixMonthPriceRwf ?? 15_000)})</option>
+                    <option value="12">1 Year ({formatRwf(adminOverview?.state.config.yearlyPriceRwf ?? 30_000)})</option>
                   </select>
                 </div>
                 <div>
@@ -2337,17 +2376,19 @@ export const AdminDashboardView: React.FC = () => {
                     onChange={(e) => {
                       const m = Number(e.target.value);
                       setEditPayMonths(e.target.value);
-                      const sixMo = adminOverview?.state.config.sixMonthPriceRwf ?? 100_000;
-                      const yearly = adminOverview?.state.config.yearlyPriceRwf ?? 250_000;
-                      if (m === 6) setEditPayAmount(String(sixMo));
+                      const monthly = adminOverview?.state.config.monthlyPriceRwf ?? 2_500;
+                      const sixMo = adminOverview?.state.config.sixMonthPriceRwf ?? 15_000;
+                      const yearly = adminOverview?.state.config.yearlyPriceRwf ?? 30_000;
+                      if (m === 1) setEditPayAmount(String(monthly));
+                      else if (m === 6) setEditPayAmount(String(sixMo));
                       else if (m === 12) setEditPayAmount(String(yearly));
                     }}
                     className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono"
                   >
-                    <option value="6">6 Months</option>
-                    <option value="12">1 Year (12m)</option>
                     <option value="1">1 Month</option>
                     <option value="3">3 Months</option>
+                    <option value="6">6 Months</option>
+                    <option value="12">1 Year (12m)</option>
                   </select>
                 </div>
                 <div>

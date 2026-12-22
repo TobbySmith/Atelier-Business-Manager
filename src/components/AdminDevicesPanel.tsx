@@ -59,6 +59,7 @@ export const AdminDevicesPanel: React.FC = () => {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'online' | 'active' | 'disabled'>('all');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const currentDeviceId = getOrCreateDeviceId();
 
@@ -109,6 +110,31 @@ export const AdminDevicesPanel: React.FC = () => {
     setConfirmDeleteId(null);
     if (!res.ok && res.error) {
       showToast(res.error, 'neutral');
+    }
+  };
+
+  const controllableDevices = devices.filter((d) => d.id !== currentDeviceId);
+  const anyOtherActive = controllableDevices.some((d) => d.status !== 'disabled');
+
+  const handleToggleAll = async () => {
+    if (controllableDevices.length === 0) return;
+    setBulkBusy(true);
+    const targetStatus = anyOtherActive ? 'disabled' : 'active';
+    const targets = controllableDevices.filter((d) => d.status !== targetStatus);
+    let failedCount = 0;
+    for (const dev of targets) {
+      const res = await adminSetDeviceStatus(dev.id, targetStatus);
+      if (!res.ok) failedCount += 1;
+    }
+    setBulkBusy(false);
+    if (failedCount > 0) {
+      showToast(`Updated with ${failedCount} failed device(s).`, 'neutral');
+    } else {
+      showToast(
+        targetStatus === 'disabled'
+          ? `Turned off ${targets.length} device(s) in real time.`
+          : `Turned on ${targets.length} device(s) in real time.`
+      );
     }
   };
 
@@ -202,6 +228,31 @@ export const AdminDevicesPanel: React.FC = () => {
               </button>
             ))}
           </div>
+
+          {controllableDevices.length > 0 && (
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => void handleToggleAll()}
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors disabled:opacity-50 whitespace-nowrap ${
+                anyOtherActive
+                  ? 'border-[#DC2626]/50 bg-[#DC2626]/10 text-[#DC2626] hover:bg-[#DC2626] hover:text-[#FFFFFF]'
+                  : 'border-[#16A34A]/50 bg-[#16A34A]/10 text-[#16A34A] hover:bg-[#16A34A] hover:text-[#FFFFFF]'
+              }`}
+            >
+              {anyOtherActive ? (
+                <>
+                  <PowerOff className="h-3.5 w-3.5" />
+                  {bulkBusy ? 'Turning Off…' : 'Turn Off All'}
+                </>
+              ) : (
+                <>
+                  <Power className="h-3.5 w-3.5" />
+                  {bulkBusy ? 'Turning On…' : 'Turn On All'}
+                </>
+              )}
+            </button>
+          )}
 
           <button
             type="button"

@@ -17,12 +17,24 @@ import type {
 } from '../src/types/platform.ts';
 
 export const DEFAULT_SYSTEM_NAME = 'Atelier Business Manager';
-export const DEFAULT_MONTHLY_PRICE_RWF = 10_000;
-export const DEFAULT_SIX_MONTH_PRICE_RWF = 100_000;
-export const DEFAULT_YEARLY_PRICE_RWF = 250_000;
+export const DEFAULT_MONTHLY_PRICE_RWF = 2_500;
+export const DEFAULT_SIX_MONTH_PRICE_RWF = 15_000;
+export const DEFAULT_YEARLY_PRICE_RWF = 30_000;
 export const DEFAULT_TRIAL_DAYS = 30;
 export const DEFAULT_MOMO_NUMBER = '+250793415218';
 export const DEFAULT_ACTIVE_COMPANY_ID = 'rafotech';
+
+function isLegacyDefaultPricing(cfg: {
+  monthlyPriceRwf: number;
+  sixMonthPriceRwf: number;
+  yearlyPriceRwf: number;
+}): boolean {
+  return (
+    Number(cfg.monthlyPriceRwf) === 10_000 &&
+    Number(cfg.sixMonthPriceRwf) === 100_000 &&
+    Number(cfg.yearlyPriceRwf) === 250_000
+  );
+}
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 const MS_PER_HOUR = 60 * 60 * 1000;
@@ -78,7 +90,7 @@ export function createInitialRafotechCompany(nowIso = new Date().toISOString()):
     loginEmail: '',
     passwordHash: null,
     phone: '',
-    planName: 'Monthly Standard',
+    planName: '1 Month Plan',
     monthlyFeeRwf: DEFAULT_MONTHLY_PRICE_RWF,
     status: 'trial',
     trialStartedAt: nowIso,
@@ -240,7 +252,7 @@ export function computeAdminAnalytics(state: StoredPlatformState | PlatformState
       if (planLower.includes('6 month') || Number(c.monthlyFeeRwf) === Number(state.config.sixMonthPriceRwf)) {
         return sum + Math.round(Number(c.monthlyFeeRwf || state.config.sixMonthPriceRwf) / 6);
       }
-      return sum + Math.round(Number(state.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF) / 6);
+      return sum + Math.round(Number(state.config.monthlyPriceRwf || DEFAULT_MONTHLY_PRICE_RWF));
     }, 0);
 
   const months = getRecentMonths(6);
@@ -330,16 +342,17 @@ export function computeAdminAnalytics(state: StoredPlatformState | PlatformState
   });
 
   const yearlyPrice = Number(state.config.yearlyPriceRwf || DEFAULT_YEARLY_PRICE_RWF);
+  const sixMonthPrice = Number(state.config.sixMonthPriceRwf || DEFAULT_SIX_MONTH_PRICE_RWF);
   const classifyPlan = (c: { planName?: string; monthlyFeeRwf?: number; effectiveStatus: SubscriptionStatus }) => {
     const pl = (c.planName || '').toLowerCase();
     if (pl.includes('year') || Number(c.monthlyFeeRwf) === yearlyPrice) return '1 Year Plan';
-    if (c.effectiveStatus === 'trial' && !pl.includes('6 month')) return 'Trial / Default';
-    return '6 Months Plan';
+    if (pl.includes('6 month') || Number(c.monthlyFeeRwf) === sixMonthPrice) return '6 Months Plan';
+    return '1 Month Plan';
   };
   const planBuckets: Array<{ plan: string; color: string }> = [
+    { plan: '1 Month Plan', color: '#38BDF8' },
     { plan: '6 Months Plan', color: '#D4AF37' },
     { plan: '1 Year Plan', color: '#16A34A' },
-    { plan: 'Trial / Default', color: '#38BDF8' },
   ];
   const planBreakdown = planBuckets.map(({ plan, color }) => {
     const bucketCompanies = normalizedCompanies.filter((c) => classifyPlan(c) === plan);
@@ -496,7 +509,7 @@ export class PlatformStore {
           }
 
           const cfgRow = cfgRes.data;
-          const config: PlatformConfig = cfgRow
+          let config: PlatformConfig = cfgRow
             ? {
                 systemName: String(cfgRow.system_name || DEFAULT_SYSTEM_NAME),
                 monthlyPriceRwf: Number(cfgRow.monthly_price_rwf || DEFAULT_MONTHLY_PRICE_RWF),
@@ -508,6 +521,32 @@ export class PlatformStore {
                 updatedAt: String(cfgRow.updated_at || new Date().toISOString()),
               }
             : createDefaultPlatformConfig();
+
+          if (isLegacyDefaultPricing(config)) {
+            config = {
+              ...config,
+              monthlyPriceRwf: DEFAULT_MONTHLY_PRICE_RWF,
+              sixMonthPriceRwf: DEFAULT_SIX_MONTH_PRICE_RWF,
+              yearlyPriceRwf: DEFAULT_YEARLY_PRICE_RWF,
+              updatedAt: new Date().toISOString(),
+            };
+            await this.supabase
+              .from('platform_config')
+              .upsert(
+                {
+                  id: 'default',
+                  system_name: config.systemName,
+                  monthly_price_rwf: config.monthlyPriceRwf,
+                  six_month_price_rwf: config.sixMonthPriceRwf,
+                  yearly_price_rwf: config.yearlyPriceRwf,
+                  trial_days: config.trialDays,
+                  momo_payment_number: config.momoPaymentNumber,
+                  momo_account_name: config.momoAccountName,
+                  updated_at: config.updatedAt,
+                },
+                { onConflict: 'id' }
+              );
+          }
 
           const state: StoredPlatformState = {
             config,
@@ -531,19 +570,39 @@ export class PlatformStore {
       if (!Array.isArray(existing.payments)) {
         existing.payments = [];
       }
+      let dirty = false;
       const hadLegacy =
         existing.companies.some((c) => c.id === DEFAULT_ACTIVE_COMPANY_ID) ||
         existing.payments.some((p) => p.companyId === DEFAULT_ACTIVE_COMPANY_ID);
       if (hadLegacy) {
         existing.companies = existing.companies.filter((c) => c.id !== DEFAULT_ACTIVE_COMPANY_ID);
         existing.payments = existing.payments.filter((p) => p.companyId !== DEFAULT_ACTIVE_COMPANY_ID);
-        writeJsonAtomic(this.filePath, existing);
+        dirty = true;
+      }
+      if (!Number.isFinite(existing.config.monthlyPriceRwf) || existing.config.monthlyPriceRwf <= 0) {
+        existing.config.monthlyPriceRwf = DEFAULT_MONTHLY_PRICE_RWF;
+        dirty = true;
       }
       if (!Number.isFinite(existing.config.sixMonthPriceRwf) || existing.config.sixMonthPriceRwf <= 0) {
         existing.config.sixMonthPriceRwf = DEFAULT_SIX_MONTH_PRICE_RWF;
+        dirty = true;
       }
       if (!Number.isFinite(existing.config.yearlyPriceRwf) || existing.config.yearlyPriceRwf <= 0) {
         existing.config.yearlyPriceRwf = DEFAULT_YEARLY_PRICE_RWF;
+        dirty = true;
+      }
+      if (isLegacyDefaultPricing(existing.config)) {
+        existing.config = {
+          ...existing.config,
+          monthlyPriceRwf: DEFAULT_MONTHLY_PRICE_RWF,
+          sixMonthPriceRwf: DEFAULT_SIX_MONTH_PRICE_RWF,
+          yearlyPriceRwf: DEFAULT_YEARLY_PRICE_RWF,
+          updatedAt: new Date().toISOString(),
+        };
+        dirty = true;
+      }
+      if (dirty) {
+        writeJsonAtomic(this.filePath, existing);
       }
       existing.companies = existing.companies.map((c) => ({
         ...c,

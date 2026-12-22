@@ -370,7 +370,7 @@ export const PinLockScreen: React.FC = () => {
           </h1>
           <p className="mt-1 text-xs text-[#090909]/65 dark:text-[#FFFFFF]/65">
             {activeTab === 'register'
-              ? 'Start with a 30-day free trial · 100,000 RWF/6 months or 250,000 RWF/year.'
+              ? 'Start with a 30-day free trial · 2,500 RWF/month, 15,000 RWF/6 months, or 30,000 RWF/year.'
               : authLoading
               ? 'Connecting to secure verification service...'
               : isInitialSetupMode

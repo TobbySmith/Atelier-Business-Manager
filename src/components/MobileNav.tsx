@@ -173,8 +173,15 @@ export const MobileNav: React.FC = () => {
                   </span>
                 </span>
                 <span className="font-mono text-[10px] opacity-80 tabular-nums shrink-0">
-                  {Math.round((subscription?.config.sixMonthPriceRwf ?? 100_000) / 1000)}k/6m ·{' '}
-                  {Math.round((subscription?.config.yearlyPriceRwf ?? 250_000) / 1000)}k/yr
+                  {(() => {
+                    const fmt = (v: number) => {
+                      const k = v / 1000;
+                      return Number.isInteger(k) ? `${k}k` : `${Number(k.toFixed(1))}k`;
+                    };
+                    return `${fmt(subscription?.config.monthlyPriceRwf ?? 2_500)}/1m · ${fmt(
+                      subscription?.config.sixMonthPriceRwf ?? 15_000
+                    )}/6m · ${fmt(subscription?.config.yearlyPriceRwf ?? 30_000)}/yr`;
+                  })()}
                 </span>
               </button>
               <div className="grid grid-cols-2 gap-2">

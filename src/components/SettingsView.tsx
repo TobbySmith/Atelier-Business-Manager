@@ -657,8 +657,9 @@ export const SettingsView: React.FC = () => {
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[#090909]/65 dark:text-[#FFFFFF]/65">Subscription Plans</span>
                 <span className="font-mono font-semibold text-[#090909] dark:text-[#FFFFFF] tabular-nums text-right">
-                  {(subscription?.config.sixMonthPriceRwf ?? 100000).toLocaleString('en-US')} RWF / 6m ·{' '}
-                  {(subscription?.config.yearlyPriceRwf ?? 250000).toLocaleString('en-US')} RWF / yr
+                  {(subscription?.config.monthlyPriceRwf ?? 2_500).toLocaleString('en-US')} RWF / 1m ·{' '}
+                  {(subscription?.config.sixMonthPriceRwf ?? 15_000).toLocaleString('en-US')} RWF / 6m ·{' '}
+                  {(subscription?.config.yearlyPriceRwf ?? 30_000).toLocaleString('en-US')} RWF / yr
                 </span>
               </div>
               <div className="flex items-center justify-between">
