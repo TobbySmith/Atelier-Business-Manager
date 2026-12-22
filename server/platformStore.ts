@@ -407,6 +407,7 @@ export class PlatformStore {
   private queue: Promise<void> = Promise.resolve();
   public lastWriteError: string | null = null;
   public lastWriteAt: string | null = null;
+  public lastReadError: string | null = null;
 
   constructor(dataDir: string, supabase: SupabaseClient | null) {
     this.filePath = path.resolve(dataDir, 'platform-data.json');
@@ -431,7 +432,12 @@ export class PlatformStore {
           this.supabase.from('subscription_payments').select('*').order('submitted_at', { ascending: false }),
         ]);
 
-        if (!cfgRes.error && !compRes.error && !payRes.error) {
+        if (cfgRes.error || compRes.error || payRes.error) {
+          const firstErr = cfgRes.error || compRes.error || payRes.error;
+          this.lastReadError = firstErr?.message || 'Failed to read platform tables from Supabase.';
+          console.error('Supabase platform read error:', this.lastReadError);
+        } else {
+          this.lastReadError = null;
           let companies: StoredCompanyRecord[] = (compRes.data || []).map((r) => ({
             id: String(r.id),
             name: String(r.name),
@@ -515,6 +521,7 @@ export class PlatformStore {
           return state;
         }
       } catch (err) {
+        this.lastReadError = err instanceof Error ? err.message : 'Failed to connect to Supabase.';
         console.error('Supabase platform read failed, using local mirror:', err);
       }
     }

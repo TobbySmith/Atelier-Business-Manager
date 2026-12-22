@@ -17,10 +17,17 @@ import type {
   AdminOverviewPayload,
   BillingPaymentMethod,
   CompanySubscriptionView,
+  DeviceStatus,
+  DevicesOverviewPayload,
   PlatformConfig,
   SubscriptionStatus,
   SupabaseDbStatus,
 } from '../types/platform';
+import {
+  dispatchDeviceControl,
+  getDeviceHeaders,
+  getOrCreateDeviceId,
+} from '../utils/deviceIdentity';
 import {
   calculateWeightedAverageCost,
   generateId,
@@ -74,12 +81,31 @@ import {
 } from '../utils/standaloneStore';
 
 function apiFetch(input: string, init?: RequestInit): Promise<Response> {
-  return fetch(resolveApiUrl(input), init);
+  const mergedHeaders = new Headers(init?.headers || undefined);
+  const devHeaders = getDeviceHeaders();
+  for (const [k, v] of Object.entries(devHeaders)) {
+    if (!mergedHeaders.has(k)) mergedHeaders.set(k, v);
+  }
+  return fetch(resolveApiUrl(input), { ...init, headers: mergedHeaders }).then((res) => {
+    if (res.status === 403) {
+      res
+        .clone()
+        .json()
+        .then((body: { deviceBlocked?: 'disabled' | 'deleted' }) => {
+          if (body?.deviceBlocked === 'disabled' || body?.deviceBlocked === 'deleted') {
+            dispatchDeviceControl({ action: body.deviceBlocked });
+          }
+        })
+        .catch(() => undefined);
+    }
+    return res;
+  });
 }
 
 export interface ActionResult {
   ok: boolean;
   error?: string;
+  reason?: string;
 }
 
 export interface ToastMessage {
@@ -248,6 +274,11 @@ interface BusinessContextValue {
   adminDbLoading: boolean;
   refreshAdminDbStatus: (runWriteProbe?: boolean) => Promise<void>;
   adminSyncDatabaseNow: () => Promise<ActionResult>;
+  adminDevicesOverview: DevicesOverviewPayload | null;
+  adminDevicesLoading: boolean;
+  refreshAdminDevices: () => Promise<void>;
+  adminSetDeviceStatus: (deviceId: string, status: DeviceStatus) => Promise<ActionResult>;
+  adminDeleteDevice: (deviceId: string) => Promise<ActionResult>;
   adminFetchMigrationSql: () => Promise<string | null>;
 
   // Products
@@ -1437,6 +1468,97 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [callAdminApi]
   );
 
+  const [adminDevicesOverview, setAdminDevicesOverview] = useState<DevicesOverviewPayload | null>(null);
+  const [adminDevicesLoading, setAdminDevicesLoading] = useState(false);
+
+  const refreshAdminDevices = useCallback(async () => {
+    const token = adminTokenRef.current;
+    if (!token) return;
+    setAdminDevicesLoading(true);
+    try {
+      const res = await apiFetch('/api/admin/devices', {
+        cache: 'no-store',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const body = (await res.json()) as DevicesOverviewPayload;
+        setAdminDevicesOverview(body);
+      }
+    } catch {
+      // ignore transient network error
+    } finally {
+      setAdminDevicesLoading(false);
+    }
+  }, []);
+
+  const adminSetDeviceStatus = useCallback(
+    async (deviceId: string, status: DeviceStatus): Promise<ActionResult> => {
+      const token = adminTokenRef.current;
+      if (!token) return { ok: false, error: 'Admin session expired.' };
+      try {
+        const res = await apiFetch(`/api/admin/devices/${encodeURIComponent(deviceId)}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ status }),
+        });
+        const body = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          overview?: DevicesOverviewPayload;
+        };
+        if (!res.ok) {
+          return { ok: false, error: body.error || 'Could not update device.' };
+        }
+        if (body.overview) {
+          setAdminDevicesOverview(body.overview);
+          setAdminOverview((prev) =>
+            prev ? { ...prev, deviceSummary: body.overview!.summary } : prev
+          );
+        }
+        showToast(status === 'disabled' ? 'Device turned off in real time' : 'Device turned back on');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Network error updating device.' };
+      }
+    },
+    [showToast]
+  );
+
+  const adminDeleteDevice = useCallback(
+    async (deviceId: string): Promise<ActionResult> => {
+      const token = adminTokenRef.current;
+      if (!token) return { ok: false, error: 'Admin session expired.' };
+      try {
+        const res = await apiFetch(`/api/admin/devices/${encodeURIComponent(deviceId)}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const body = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          overview?: DevicesOverviewPayload;
+        };
+        if (!res.ok) {
+          return { ok: false, error: body.error || 'Could not delete device.' };
+        }
+        if (body.overview) {
+          setAdminDevicesOverview(body.overview);
+          setAdminOverview((prev) =>
+            prev ? { ...prev, deviceSummary: body.overview!.summary } : prev
+          );
+        }
+        showToast('Device removed & revoked in real time');
+        return { ok: true };
+      } catch {
+        return { ok: false, error: 'Network error deleting device.' };
+      }
+    },
+    [showToast]
+  );
+
   const adminRecordPayment = useCallback(
     (input: {
       companyId: string;
@@ -1688,9 +1810,15 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 type?: string;
                 sig?: string;
                 overview?: AdminOverviewPayload;
+                devicesPayload?: DevicesOverviewPayload;
               };
               if (parsed.type === 'ADMIN_PLATFORM_UPDATED' && parsed.overview) {
                 applyOverview(parsed.overview, parsed.sig);
+              } else if (parsed.type === 'ADMIN_DEVICES_UPDATED' && parsed.devicesPayload) {
+                setAdminDevicesOverview(parsed.devicesPayload);
+                setAdminOverview((prev) =>
+                  prev ? { ...prev, deviceSummary: parsed.devicesPayload!.summary } : prev
+                );
               }
             } catch {
               // ignore malformed SSE chunk
@@ -1903,12 +2031,14 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       ws.onopen = () => {
         lastPongAtRef.current = Date.now();
+        const deviceId = getOrCreateDeviceId();
         if (authTokenRef.current) {
           ws.send(
             JSON.stringify({
               type: 'AUTH',
               token: authTokenRef.current,
               clientId: clientIdRef.current,
+              deviceId,
             })
           );
         } else if (adminTokenRef.current) {
@@ -1916,6 +2046,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             JSON.stringify({
               type: 'ADMIN_AUTH',
               token: adminTokenRef.current,
+              deviceId,
             })
           );
         }
@@ -1934,6 +2065,8 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             inflation?: RwandaInflationPayload;
             subscription?: CompanySubscriptionView;
             overview?: AdminOverviewPayload;
+            devicesPayload?: DevicesOverviewPayload;
+            action?: 'active' | 'disabled' | 'deleted';
             sig?: string;
             platformSeq?: number;
             platformSig?: string;
@@ -1950,6 +2083,17 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             };
           };
 
+          if (msg.type === 'DEVICE_CONTROL' && msg.action) {
+            dispatchDeviceControl({ action: msg.action });
+            return;
+          }
+          if (msg.type === 'ADMIN_DEVICES_UPDATED' && msg.devicesPayload) {
+            setAdminDevicesOverview(msg.devicesPayload);
+            setAdminOverview((prev) =>
+              prev ? { ...prev, deviceSummary: msg.devicesPayload!.summary } : prev
+            );
+            return;
+          }
           if (msg.type === 'AUTH_OK') {
             lastPongAtRef.current = Date.now();
             setSyncState('live');
@@ -2402,12 +2546,17 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           ok?: boolean;
           token?: string;
           error?: string;
+          reason?: string;
           authMethod?: 'pin' | 'company';
           company?: { id: string; name: string };
           subscription?: CompanySubscriptionView;
         };
         if (!res.ok || !body.token || !body.company) {
-          return { ok: false, error: body.error || 'Invalid company details or PIN.' };
+          return {
+            ok: false,
+            error: body.error || 'Invalid company details or PIN.',
+            reason: body.reason,
+          };
         }
         const resolvedMethod = body.authMethod === 'pin' ? 'pin' : 'company';
         if (resolvedMethod === 'pin') {
@@ -4655,6 +4804,11 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         adminDbLoading,
         refreshAdminDbStatus,
         adminSyncDatabaseNow,
+        adminDevicesOverview,
+        adminDevicesLoading,
+        refreshAdminDevices,
+        adminSetDeviceStatus,
+        adminDeleteDevice,
         adminFetchMigrationSql,
         addProduct,
         updateProduct,

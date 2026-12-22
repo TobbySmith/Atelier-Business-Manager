@@ -25,6 +25,7 @@ import { ExportManager } from './components/ExportManager';
 import { InflationView } from './components/InflationView';
 import { SubscriptionPaywallModal } from './components/SubscriptionPaywallModal';
 import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
+import { DeviceStatusGuard } from './components/DeviceStatusGuard';
 
 const CompanyWorkspaceShell: React.FC = () => {
   const {
@@ -33,16 +34,10 @@ const CompanyWorkspaceShell: React.FC = () => {
     toast,
     dismissToast,
     isUnlocked,
+    activeCompanyId,
+    activeCompanyName,
+    lockApp,
   } = useBusiness();
-
-  if (!isUnlocked) {
-    return (
-      <>
-        <PinLockScreen />
-        <DesktopUpdateBanner />
-      </>
-    );
-  }
 
   const renderSection = () => {
     switch (activeSection) {
@@ -75,7 +70,12 @@ const CompanyWorkspaceShell: React.FC = () => {
     }
   };
 
-  return (
+  const content = !isUnlocked ? (
+    <>
+      <PinLockScreen />
+      <DesktopUpdateBanner />
+    </>
+  ) : (
     <div className="min-h-[100dvh] overflow-x-clip bg-[#FFFFFF] text-[#090909] dark:bg-[#090909] dark:text-[#FFFFFF] transition-colors duration-200">
       <Sidebar />
       <MobileNav />
@@ -113,6 +113,17 @@ const CompanyWorkspaceShell: React.FC = () => {
       <OfflineIndicator />
       <DesktopUpdateBanner />
     </div>
+  );
+
+  return (
+    <DeviceStatusGuard
+      appMode="company"
+      companyId={isUnlocked ? activeCompanyId : null}
+      companyName={isUnlocked ? activeCompanyName : null}
+      onRevoked={lockApp}
+    >
+      {content}
+    </DeviceStatusGuard>
   );
 };
 

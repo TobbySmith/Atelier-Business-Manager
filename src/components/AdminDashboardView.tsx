@@ -27,6 +27,7 @@ import {
   Edit2,
   Lock,
   LogOut,
+  Monitor,
   Plus,
   RefreshCw,
   Search,
@@ -36,6 +37,7 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
+import { AdminDevicesPanel } from './AdminDevicesPanel';
 import { useBusiness } from '../context/BusinessContext';
 import type {
   BillingPaymentMethod,
@@ -134,7 +136,18 @@ export const AdminDashboardView: React.FC = () => {
     refreshAdminDbStatus,
     adminSyncDatabaseNow,
     adminFetchMigrationSql,
+    adminDevicesOverview,
+    refreshAdminDevices,
   } = useBusiness();
+
+  useEffect(() => {
+    if (adminUnlocked) {
+      void refreshAdminDevices();
+    }
+  }, [adminUnlocked, refreshAdminDevices]);
+
+  const deviceSummary = adminDevicesOverview?.summary ||
+    adminOverview?.deviceSummary || { total: 0, online: 0, active: 0, disabled: 0 };
 
   const isDark = themeMode === 'dark';
   const gridStroke = isDark ? 'rgba(255,255,255,0.08)' : 'rgba(9,9,9,0.08)';
@@ -156,7 +169,7 @@ export const AdminDashboardView: React.FC = () => {
   // Dashboard UI state
   const [revenueMode, setRevenueMode] = useState<'monthly' | 'cumulative'>('monthly');
   const [activeTab, setActiveTab] = useState<
-    'overview' | 'companies' | 'expired' | 'cancelled' | 'payments' | 'billing'
+    'overview' | 'companies' | 'devices' | 'expired' | 'cancelled' | 'payments' | 'billing'
   >('overview');
   const [companySearch, setCompanySearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | SubscriptionStatus>('all');
@@ -568,6 +581,10 @@ export const AdminDashboardView: React.FC = () => {
           [
             { id: 'overview', label: 'Analytics' },
             { id: 'companies', label: `Companies (${companies.length})` },
+            {
+              id: 'devices',
+              label: `Devices (${deviceSummary.total})`,
+            },
             { id: 'expired', label: `Expired (${expiredCompaniesList.length})` },
             { id: 'cancelled', label: `Cancelled (${cancelledCompaniesList.length})` },
             { id: 'payments', label: `Payments (${payments.length})` },
@@ -597,9 +614,9 @@ export const AdminDashboardView: React.FC = () => {
         ))}
       </div>
 
-      {/* 5-Column Real-Time KPI Strip */}
+      {/* 6-Column Real-Time KPI Strip */}
       {analytics && (
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
           <div className="rounded-xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#FFFFFF] dark:bg-[#121212] p-5">
             <div className="flex items-center justify-between text-xs text-[#090909]/60 dark:text-[#FFFFFF]/60">
               <span>Collected Revenue</span>
@@ -670,6 +687,23 @@ export const AdminDashboardView: React.FC = () => {
             </p>
             <p className="mt-1 text-xs text-[#090909]/55 dark:text-[#FFFFFF]/55">
               Cancelled by user or admin
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('devices')}
+            className="text-left rounded-xl border border-[#D4AF37]/35 bg-[#FFFFFF] dark:bg-[#121212] p-5 hover:border-[#D4AF37] transition-colors"
+          >
+            <div className="flex items-center justify-between text-xs text-[#D4AF37]">
+              <span className="font-semibold">Installed Devices</span>
+              <Monitor className="h-4 w-4" />
+            </div>
+            <p className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[#090909] dark:text-[#FFFFFF]">
+              {deviceSummary.total}
+            </p>
+            <p className="mt-1 text-xs text-[#090909]/55 dark:text-[#FFFFFF]/55 tabular-nums">
+              {deviceSummary.online} online · {deviceSummary.disabled} off
             </p>
           </button>
         </div>
@@ -1616,6 +1650,9 @@ export const AdminDashboardView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* TAB: INSTALLED DEVICES */}
+      {activeTab === 'devices' && <AdminDevicesPanel />}
 
       {/* TAB: BILLING SETTINGS */}
       {activeTab === 'billing' && (

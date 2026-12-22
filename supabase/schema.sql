@@ -327,6 +327,29 @@ alter table public.expenses enable row level security;
 alter table public.stock_movements enable row level security;
 alter table public.business_settings enable row level security;
 alter table public.employees enable row level security;
+-- 11b. Installed devices registry (real-time count + remote disable / delete control)
+create table if not exists public.platform_devices (
+  id text primary key,
+  device_name text not null default 'Atelier Device',
+  platform text not null default 'web',
+  app_mode text not null default 'company',
+  company_id text,
+  company_name text,
+  app_version text not null default '2.0.0',
+  user_agent text not null default '',
+  status text not null default 'active',
+  first_seen_at text not null,
+  last_seen_at text not null,
+  updated_at text not null
+);
+
+create index if not exists idx_platform_devices_status
+  on public.platform_devices (status);
+create index if not exists idx_platform_devices_last_seen
+  on public.platform_devices (last_seen_at desc);
+
+alter table public.platform_devices enable row level security;
+
 alter table public.salary_payments enable row level security;
 alter table public.tax_records enable row level security;
 
@@ -339,6 +362,7 @@ drop policy if exists "Allow realtime read on stock_movements" on public.stock_m
 -- 12. Replica identity & Supabase Realtime publication
 alter table public.platform_config replica identity full;
 alter table public.platform_companies replica identity full;
+alter table public.platform_devices replica identity full;
 alter table public.subscription_payments replica identity full;
 alter table public.products replica identity full;
 alter table public.sales replica identity full;
@@ -356,6 +380,7 @@ declare
   tables text[] := array[
     'platform_config',
     'platform_companies',
+    'platform_devices',
     'subscription_payments',
     'products',
     'sales',

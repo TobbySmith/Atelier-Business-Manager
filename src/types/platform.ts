@@ -139,6 +139,12 @@ export interface AdminOverviewPayload {
   serverTime: string;
   adminEmail?: string;
   envAdminEmailActive?: boolean;
+  deviceSummary?: {
+    total: number;
+    online: number;
+    active: number;
+    disabled: number;
+  };
 }
 
 export interface SupabaseTableStatus {
@@ -162,4 +168,37 @@ export interface SupabaseDbStatus {
   writeProbeOk: boolean | null;
   writeProbeError: string | null;
   tables: SupabaseTableStatus[];
+}
+
+export type DevicePlatform = 'windows-exe' | 'android-apk' | 'macos-desktop' | 'web';
+export type DeviceStatus = 'active' | 'disabled';
+export type DeviceAppMode = 'company' | 'admin';
+
+export interface InstalledDevice {
+  id: string;
+  deviceName: string;
+  platform: DevicePlatform;
+  appMode: DeviceAppMode;
+  companyId: string | null;
+  companyName: string | null;
+  appVersion: string;
+  userAgent: string;
+  status: DeviceStatus;
+  firstSeenAt: string;
+  lastSeenAt: string;
+  online?: boolean;
+  updatedAt: string;
+}
+
+export interface DevicesOverviewPayload {
+  devices: InstalledDevice[];
+  summary: {
+    total: number;
+    online: number;
+    active: number;
+    disabled: number;
+  };
+  storageMode: 'supabase' | 'local';
+  tableMissing?: boolean;
+  serverTime: string;
 }

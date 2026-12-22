@@ -7,6 +7,7 @@ import { AdminLoginScreen } from './components/AdminLoginScreen';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { DesktopUpdateBanner } from './components/DesktopUpdateBanner';
+import { DeviceStatusGuard } from './components/DeviceStatusGuard';
 
 const AdminShell: React.FC = () => {
   const {
@@ -49,19 +50,15 @@ const AdminShell: React.FC = () => {
     </div>
   ) : null;
 
-  if (!adminUnlocked) {
-    return (
-      <>
-        <AdminLoginScreen />
-        {toastBanner}
-        <OfflineIndicator />
-        <DesktopUpdateBanner />
-      </>
-    );
-  }
-
   const isDark = themeMode === 'dark';
-  return (
+  const content = !adminUnlocked ? (
+    <>
+      <AdminLoginScreen />
+      {toastBanner}
+      <OfflineIndicator />
+      <DesktopUpdateBanner />
+    </>
+  ) : (
     <div className="min-h-[100dvh] overflow-x-clip bg-[#FFFFFF] text-[#090909] dark:bg-[#090909] dark:text-[#FFFFFF] transition-colors duration-200">
       <header className="sticky top-0 z-30 border-b border-[#D4AF37]/30 bg-[#090909] text-[#FFFFFF] pt-[env(safe-area-inset-top)]">
         <div className="mx-auto flex h-14 sm:h-16 max-w-[1360px] items-center justify-between gap-2 sm:gap-3 px-3 sm:px-6 lg:px-8">
@@ -116,6 +113,12 @@ const AdminShell: React.FC = () => {
       <OfflineIndicator />
       <DesktopUpdateBanner />
     </div>
+  );
+
+  return (
+    <DeviceStatusGuard appMode="admin" companyName="Admin Console">
+      {content}
+    </DeviceStatusGuard>
   );
 };
 

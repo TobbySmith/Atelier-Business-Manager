@@ -397,15 +397,21 @@ export async function loginStandaloneCompany(input: {
     return { ok: false, error: 'Create a company account or set your PIN first.' };
   }
 
+  const normalizeIdent = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
+  const idNorm = normalizeIdent(idClean);
   const companies = loadStandaloneCompanies();
   const found = companies.find(
     (c) =>
-      c.email.toLowerCase() === idClean ||
-      c.name.toLowerCase() === idClean ||
-      c.id.toLowerCase() === idClean
+      c.email.trim().toLowerCase() === idNorm ||
+      normalizeIdent(c.name) === idNorm ||
+      c.id.trim().toLowerCase() === idNorm
   );
   if (!found) {
-    return { ok: false, error: 'No matching company found on this device.' };
+    return {
+      ok: false,
+      error:
+        'No matching company found on this device. To sign in to a company created on another device, tap "Connect Live Sync Server" below.',
+    };
   }
   const matches = (await hashPinWithSalt(pin, found.salt)) === found.pinHash;
   if (!matches) {

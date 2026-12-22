@@ -1,17 +1,43 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Building2,
+  CheckCircle2,
+  Database,
   Delete,
   Eye,
   EyeOff,
+  Loader2,
   Lock,
   LogIn,
   Moon,
   Sun,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { useBusiness } from '../context/BusinessContext';
 import { SYSTEM_LOGO_URL } from '../utils/storage';
+
+interface DesktopSupabaseBridge {
+  isElectron?: boolean;
+  getSupabaseConfig?: () => Promise<{
+    configured: boolean;
+    url: string;
+    hasKey: boolean;
+    keyRole?: string;
+    source?: string;
+  }>;
+  testAndSaveSupabase?: (payload: {
+    supabaseUrl: string;
+    supabaseServiceKey: string;
+  }) => Promise<{ ok: boolean; error?: string; url?: string; restarted?: boolean }>;
+  clearSupabaseConfig?: () => Promise<{ ok: boolean }>;
+}
+
+function getDesktopSupabaseBridge(): DesktopSupabaseBridge | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { atelierDesktop?: DesktopSupabaseBridge }).atelierDesktop;
+}
 
 type AuthTab = 'login' | 'register';
 
@@ -38,6 +64,18 @@ export const PinLockScreen: React.FC = () => {
   const [syncUrlInput, setSyncUrlInput] = useState(syncServerUrl || '');
   const [syncStatusMsg, setSyncStatusMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
+
+  // Desktop Supabase connection modal (works immediately via Live OTA on existing Windows .exe)
+  const desktopBridge = getDesktopSupabaseBridge();
+  const hasDesktopSupabase = Boolean(desktopBridge?.testAndSaveSupabase);
+  const [showSupabaseModal, setShowSupabaseModal] = useState(false);
+  const [supaUrlInput, setSupaUrlInput] = useState('');
+  const [supaKeyInput, setSupaKeyInput] = useState('');
+  const [showSupaKey, setShowSupaKey] = useState(false);
+  const [supaConfigured, setSupaConfigured] = useState(false);
+  const [supaKeyRole, setSupaKeyRole] = useState<string>('');
+  const [supaBusy, setSupaBusy] = useState(false);
+  const [supaMsg, setSupaMsg] = useState<{ text: string; ok: boolean } | null>(null);
 
   const [activeTab, setActiveTab] = useState<AuthTab>('login');
 
@@ -160,6 +198,16 @@ export const PinLockScreen: React.FC = () => {
     if (!res.ok) {
       setLocalError(res.error || 'Invalid company details or PIN.');
       setPin('');
+      if (res.reason === 'no_cloud_db' && hasDesktopSupabase) {
+        setShowSupabaseModal(true);
+      } else if (
+        isNativeStandalone &&
+        !syncServerUrl &&
+        typeof res.error === 'string' &&
+        res.error.toLowerCase().includes('no matching company found on this device')
+      ) {
+        setShowSyncPanel(true);
+      }
     }
   };
 
@@ -200,7 +248,69 @@ export const PinLockScreen: React.FC = () => {
   };
 
   useEffect(() => {
-    if (activeTab !== 'login') return;
+    if (!hasDesktopSupabase || !desktopBridge?.getSupabaseConfig) return;
+    let cancelled = false;
+    void desktopBridge.getSupabaseConfig().then((cfg) => {
+      if (cancelled || !cfg) return;
+      setSupaConfigured(Boolean(cfg.configured));
+      setSupaKeyRole(cfg.keyRole || '');
+      if (cfg.url) setSupaUrlInput(cfg.url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hasDesktopSupabase, desktopBridge, showSupabaseModal]);
+
+  const handleSaveSupabase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!desktopBridge?.testAndSaveSupabase) return;
+    setSupaMsg(null);
+    setSupaBusy(true);
+    try {
+      const res = await desktopBridge.testAndSaveSupabase({
+        supabaseUrl: supaUrlInput.trim(),
+        supabaseServiceKey: supaKeyInput.trim(),
+      });
+      if (!res.ok) {
+        setSupaMsg({ text: res.error || 'Could not connect to Supabase.', ok: false });
+        return;
+      }
+      setSupaConfigured(true);
+      setSupaMsg({
+        text:
+          res.restarted === false
+            ? 'Connected & saved! Close and reopen Atelier to load your cloud companies.'
+            : 'Connected! Reloading Atelier with your cloud database...',
+        ok: true,
+      });
+      if (res.restarted !== false) {
+        window.setTimeout(() => {
+          void refreshAuthStatus();
+          window.location.reload();
+        }, 700);
+      }
+    } finally {
+      setSupaBusy(false);
+    }
+  };
+
+  const handleClearSupabase = async () => {
+    if (!desktopBridge?.clearSupabaseConfig) return;
+    setSupaBusy(true);
+    try {
+      await desktopBridge.clearSupabaseConfig();
+      setSupaConfigured(false);
+      setSupaKeyRole('');
+      setSupaKeyInput('');
+      setSupaMsg({ text: 'Switched to local on-device storage only.', ok: true });
+      void refreshAuthStatus();
+    } finally {
+      setSupaBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab !== 'login' || showSupabaseModal) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (submitting || authLoading) return;
       const focused = document.activeElement;
@@ -321,6 +431,33 @@ export const PinLockScreen: React.FC = () => {
               </div>
             ) : (
               <form onSubmit={handleSignInSubmit} className="mt-5 space-y-3.5">
+                {hasDesktopSupabase && authStatus !== null && !authStatus.hasCloudDb && (
+                  <div className="rounded-xl border border-[#D4AF37]/55 bg-[#D4AF37]/10 px-3.5 py-3 text-left">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="h-4 w-4 shrink-0 text-[#D4AF37] mt-0.5" />
+                      <div className="min-w-0 flex-1 space-y-1.5">
+                        <p className="text-xs font-bold text-[#090909] dark:text-[#FFFFFF]">
+                          Not connected to cloud database yet
+                        </p>
+                        <p className="text-[11px] leading-relaxed text-[#090909]/75 dark:text-[#FFFFFF]/75">
+                          To sign in to an existing company from another device, connect your Supabase database once on this PC.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSupaMsg(null);
+                            setShowSupabaseModal(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-[#D4AF37] px-3 py-1.5 text-[11px] font-bold text-[#090909] hover:bg-[#090909] hover:text-[#D4AF37] transition-colors"
+                        >
+                          <Database className="h-3.5 w-3.5" />
+                          <span>Connect Supabase Database</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {/* Company Identifier */}
                 <div>
                   <label className="block text-xs font-semibold mb-1 text-[#090909]/80 dark:text-[#FFFFFF]/80">
@@ -722,7 +859,178 @@ export const PinLockScreen: React.FC = () => {
             )}
           </div>
         )}
+        {hasDesktopSupabase && (
+          <div className="mt-4 border-t border-[#090909]/10 dark:border-[#FFFFFF]/10 pt-3.5">
+            <button
+              type="button"
+              onClick={() => {
+                setSupaMsg(null);
+                setShowSupabaseModal(true);
+              }}
+              className="flex w-full items-center justify-center gap-1.5 text-[11px] font-semibold text-[#D4AF37] hover:underline"
+            >
+              {authStatus?.hasCloudDb ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
+                  <span>Cloud Database Connected · Manage Supabase</span>
+                </>
+              ) : (
+                <>
+                  <Database className="h-3.5 w-3.5" />
+                  <span>Connect Supabase Cloud Database</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Inline Desktop Supabase Connection Modal (works immediately via Live OTA) */}
+      {showSupabaseModal && hasDesktopSupabase && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#090909]/80 px-4 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Connect Supabase Cloud Database"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !supaBusy) setShowSupabaseModal(false);
+          }}
+        >
+          <div className="w-full max-w-md rounded-2xl border border-[#D4AF37]/50 bg-[#121212] p-6 text-[#FFFFFF] shadow-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#D4AF37]">
+                  Multi-Device Cloud Sync
+                </p>
+                <h2 className="mt-0.5 font-display text-xl font-bold text-[#FFFFFF]">
+                  Connect Supabase Database
+                </h2>
+              </div>
+              <button
+                type="button"
+                disabled={supaBusy}
+                onClick={() => setShowSupabaseModal(false)}
+                aria-label="Close"
+                className="rounded-lg border border-[#FFFFFF]/15 p-1.5 text-[#FFFFFF]/70 hover:border-[#D4AF37] hover:text-[#FFFFFF]"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <p className="mt-2 text-xs leading-relaxed text-[#FFFFFF]/70">
+              Enter the same Supabase Project URL and private{' '}
+              <span className="font-mono text-[#D4AF37]">service_role</span> (or{' '}
+              <span className="font-mono text-[#D4AF37]">sb_secret_...</span>) key used on your main PC so existing companies sync here in real time. Credentials are saved privately on this computer only.
+            </p>
+
+            {supaConfigured && supaKeyRole === 'anon' && (
+              <div className="mt-3 rounded-xl border border-[#DC2626]/55 bg-[#DC2626]/15 px-3 py-2 text-[11px] text-[#FCA5A5]">
+                Wrong key saved: this PC is using the public anon/publishable key. Paste your private service_role or sb_secret_... key below.
+              </div>
+            )}
+
+            {supaConfigured && supaKeyRole !== 'anon' && (
+              <div className="mt-3 rounded-xl border border-[#16A34A]/45 bg-[#16A34A]/15 px-3 py-2 text-[11px] text-[#86EFAC]">
+                Connected to Supabase ({supaUrlInput}). Leave the key blank to keep the saved key.
+              </div>
+            )}
+
+            <form onSubmit={handleSaveSupabase} className="mt-4 space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#FFFFFF]/90">
+                  Supabase Project URL
+                </label>
+                <input
+                  type="url"
+                  required
+                  value={supaUrlInput}
+                  disabled={supaBusy}
+                  onChange={(e) => {
+                    setSupaMsg(null);
+                    setSupaUrlInput(e.target.value);
+                  }}
+                  placeholder="https://your-project-id.supabase.co"
+                  className="w-full rounded-xl border border-[#FFFFFF]/20 bg-[#1A1A1A] px-3 py-2.5 font-mono text-xs text-[#FFFFFF] placeholder:text-[#FFFFFF]/35 focus:border-[#D4AF37] focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#FFFFFF]/90">
+                  Service Role / Secret Key
+                </label>
+                <div className="relative">
+                  <input
+                    type={showSupaKey ? 'text' : 'password'}
+                    required={!supaConfigured}
+                    value={supaKeyInput}
+                    disabled={supaBusy}
+                    onChange={(e) => {
+                      setSupaMsg(null);
+                      setSupaKeyInput(e.target.value);
+                    }}
+                    placeholder={
+                      supaConfigured
+                        ? 'Saved on this PC (leave blank to keep)'
+                        : 'Paste service_role (JWT) or sb_secret_...'
+                    }
+                    className="w-full rounded-xl border border-[#FFFFFF]/20 bg-[#1A1A1A] px-3 py-2.5 pr-10 font-mono text-xs text-[#FFFFFF] placeholder:text-[#FFFFFF]/35 focus:border-[#D4AF37] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSupaKey((prev) => !prev)}
+                    aria-label={showSupaKey ? 'Hide key' : 'Show key'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#FFFFFF]/55 hover:text-[#FFFFFF]"
+                  >
+                    {showSupaKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                  </button>
+                </div>
+              </div>
+
+              {supaMsg && (
+                <div
+                  className={`rounded-xl px-3 py-2 text-xs ${
+                    supaMsg.ok
+                      ? 'border border-[#16A34A]/45 bg-[#16A34A]/15 text-[#86EFAC]'
+                      : 'border border-[#DC2626]/45 bg-[#DC2626]/15 text-[#FCA5A5]'
+                  }`}
+                >
+                  {supaMsg.text}
+                </div>
+              )}
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="submit"
+                  disabled={supaBusy}
+                  className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#D4AF37] px-4 py-2.5 text-xs font-bold text-[#090909] transition-colors hover:bg-[#FFFFFF] disabled:opacity-55"
+                >
+                  {supaBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>{supaBusy ? 'Testing…' : 'Test & Connect'}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={supaBusy}
+                  onClick={() => setShowSupabaseModal(false)}
+                  className="rounded-xl border border-[#FFFFFF]/20 px-4 py-2.5 text-xs font-semibold text-[#FFFFFF]/85 hover:border-[#D4AF37]"
+                >
+                  Cancel
+                </button>
+              </div>
+
+              {supaConfigured && (
+                <button
+                  type="button"
+                  disabled={supaBusy}
+                  onClick={() => void handleClearSupabase()}
+                  className="w-full rounded-xl border border-[#DC2626]/40 py-2 text-[11px] font-semibold text-[#FCA5A5] hover:bg-[#DC2626]/15 disabled:opacity-50"
+                >
+                  Disconnect &amp; Use Local Storage Only
+                </button>
+              )}
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

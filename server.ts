@@ -37,9 +37,11 @@ import {
   type StoredCompanyRecord,
   type StoredPlatformState,
 } from './server/platformStore.ts';
+import { DeviceStore } from './server/deviceStore.ts';
 import type {
   AdminOverviewPayload,
   BillingPaymentMethod,
+  DeviceStatus,
   SubscriptionPayment,
   SubscriptionStatus,
 } from './src/types/platform.ts';
@@ -695,6 +697,7 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
 }
 
 const platformStore = new PlatformStore(DATA_DIR, supabase);
+const deviceStore = new DeviceStore(DATA_DIR, supabase);
 
 // ---------- Multi-Tenant Business Data Store (Supabase + Local JSON mirror) ----------
 const TENANTS_DIR = path.resolve(DATA_DIR, 'tenants');
@@ -1687,7 +1690,7 @@ async function startServer(): Promise<void> {
     ) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Atelier-Device-Id');
       res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
       if (req.method === 'OPTIONS') {
         res.status(204).end();
@@ -1697,6 +1700,41 @@ async function startServer(): Promise<void> {
     next();
   });
   app.use(express.json({ limit: '5mb' }));
+
+  // Enforce real-time admin device Turn Off / Delete controls on company API calls
+  app.use('/api', (req, res, next) => {
+    const reqPath = req.path || '';
+    if (
+      reqPath.startsWith('/health') ||
+      reqPath.startsWith('/devices/heartbeat') ||
+      reqPath.startsWith('/admin') ||
+      reqPath.startsWith('/auth/status')
+    ) {
+      next();
+      return;
+    }
+    const deviceId = typeof req.headers['x-atelier-device-id'] === 'string'
+      ? req.headers['x-atelier-device-id'].trim()
+      : '';
+    if (deviceId) {
+      const status = deviceStore.getStatusSync(deviceId);
+      if (status === 'disabled') {
+        res.status(403).json({
+          error: 'This device has been turned off by your administrator.',
+          deviceBlocked: 'disabled',
+        });
+        return;
+      }
+      if (status === 'deleted') {
+        res.status(403).json({
+          error: 'This device has been removed by your administrator.',
+          deviceBlocked: 'deleted',
+        });
+        return;
+      }
+    }
+    next();
+  });
 
   const httpServer = http.createServer(app);
   const wss = new WebSocketServer({ noServer: true });
@@ -1708,6 +1746,7 @@ async function startServer(): Promise<void> {
     companyName: string;
     isAdmin: boolean;
     clientId: string;
+    deviceId: string;
     isAlive: boolean;
   }
 
@@ -1834,6 +1873,56 @@ async function startServer(): Promise<void> {
     };
   }
 
+  function getOnlineDeviceIds(): Set<string> {
+    const ids = new Set<string>();
+    for (const c of clients) {
+      if (c.deviceId && c.ws.readyState === WebSocket.OPEN) {
+        ids.add(c.deviceId);
+      }
+    }
+    return ids;
+  }
+
+  function broadcastDeviceControl(deviceId: string, action: 'active' | 'disabled' | 'deleted'): void {
+    const msg = JSON.stringify({
+      type: 'DEVICE_CONTROL',
+      deviceId,
+      action,
+    });
+    for (const c of clients) {
+      if (c.deviceId === deviceId && c.ws.readyState === WebSocket.OPEN) {
+        c.ws.send(msg);
+        if (action === 'disabled' || action === 'deleted') {
+          c.authenticated = false;
+          try {
+            c.ws.close(4003, action === 'deleted' ? 'Device removed' : 'Device disabled');
+          } catch {
+            // socket closing
+          }
+        }
+      }
+    }
+  }
+
+  async function broadcastAdminDevicesUpdate(): Promise<void> {
+    if (!hasActiveAdminListener()) return;
+    try {
+      const payload = await deviceStore.buildOverview(getOnlineDeviceIds());
+      const frame = JSON.stringify({
+        type: 'ADMIN_DEVICES_UPDATED',
+        devicesPayload: payload,
+      });
+      for (const c of clients) {
+        if (c.isAdmin && c.ws.readyState === WebSocket.OPEN) {
+          c.ws.send(frame);
+        }
+      }
+      pushAdminSseFrame('devices', frame);
+    } catch {
+      // non-fatal broadcast error
+    }
+  }
+
   function buildAdminOverview(state: StoredPlatformState): AdminOverviewPayload {
     const envAdminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase() || '';
     const adminState: StoredPlatformState = {
@@ -1850,6 +1939,7 @@ async function startServer(): Promise<void> {
       serverTime: new Date().toISOString(),
       adminEmail: getExpectedAdminEmail(),
       envAdminEmailActive: Boolean(envAdminEmail),
+      deviceSummary: deviceStore.computeSummary(getOnlineDeviceIds()),
     };
   }
 
@@ -2046,6 +2136,7 @@ async function startServer(): Promise<void> {
       companyName: 'Rafotech',
       isAdmin: false,
       clientId: '',
+      deviceId: '',
       isAlive: true,
     };
     clients.add(client);
@@ -2067,7 +2158,11 @@ async function startServer(): Promise<void> {
           type?: string;
           token?: string;
           clientId?: string;
+          deviceId?: string;
         };
+        if (typeof msg.deviceId === 'string' && msg.deviceId.trim().length >= 6) {
+          client.deviceId = msg.deviceId.trim().slice(0, 80);
+        }
         if (msg.type === 'PING') {
           const meta = getTenantMeta(client.companyId);
           if (ws.readyState === WebSocket.OPEN) {
@@ -2146,11 +2241,20 @@ async function startServer(): Promise<void> {
         if (msg.type === 'AUTH' && typeof msg.token === 'string') {
           const claims = verifySessionToken(msg.token);
           if (claims) {
+            if (client.deviceId) {
+              const devStatus = deviceStore.getStatusSync(client.deviceId);
+              if (devStatus === 'disabled' || devStatus === 'deleted') {
+                ws.send(JSON.stringify({ type: 'DEVICE_CONTROL', deviceId: client.deviceId, action: devStatus }));
+                ws.close(4003, devStatus === 'deleted' ? 'Device removed' : 'Device disabled');
+                return;
+              }
+            }
             client.authenticated = true;
             client.companyId = claims.companyId;
             client.companyName = claims.companyName;
             client.clientId = typeof msg.clientId === 'string' ? msg.clientId : '';
             clearTimeout(authTimeout);
+            void broadcastAdminDevicesUpdate();
             const meta = getTenantMeta(claims.companyId);
             ws.send(
               JSON.stringify({
@@ -2300,6 +2404,9 @@ async function startServer(): Promise<void> {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'business_settings' }, handleRemoteDbChange)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'platform_config' }, handleRemotePlatformChange)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'platform_companies' }, handleRemotePlatformChange)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'platform_devices' }, () => {
+          void broadcastAdminDevicesUpdate();
+        })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'subscription_payments' }, handleRemotePlatformChange)
         .subscribe((status, err) => {
           supabaseRealtimeStatus = status;
@@ -2535,23 +2642,52 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const normalizeIdent = (v: string) => v.trim().toLowerCase().replace(/\s+/g, ' ');
+      const normalizedIdentifier = normalizeIdent(identifier);
+
       // Match registered company by login email, owner email, slug ID, or exact company name
       const company = pState.companies.find((c) => {
         const loginEmail = (c.loginEmail || '').trim().toLowerCase();
         const ownerEmail = (c.ownerEmail || '').trim().toLowerCase();
-        const nameLower = (c.name || '').trim().toLowerCase();
+        const nameLower = normalizeIdent(c.name || '');
         const idLower = (c.id || '').trim().toLowerCase();
         return (
-          (loginEmail && loginEmail === identifier) ||
-          (ownerEmail && ownerEmail === identifier) ||
-          nameLower === identifier ||
-          idLower === identifier
+          (loginEmail && loginEmail === normalizedIdentifier) ||
+          (ownerEmail && ownerEmail === normalizedIdentifier) ||
+          nameLower === normalizedIdentifier ||
+          idLower === normalizedIdentifier
         );
       });
 
       if (!company) {
+        if (!isSupabaseEnabled) {
+          res.status(409).json({
+            error:
+              'This device is not connected to your Supabase cloud database yet. Connect Supabase below to sign in to an existing company.',
+            reason: 'no_cloud_db',
+          });
+          return;
+        }
+        if (platformStore.lastReadError) {
+          res.status(503).json({
+            error: `Could not reach your Supabase database: ${platformStore.lastReadError}`,
+            reason: 'cloud_read_error',
+          });
+          return;
+        }
         recordFailedAttempt(ip);
-        res.status(401).json({ error: 'Invalid company details or PIN.' });
+        if (pState.companies.length === 0) {
+          res.status(404).json({
+            error:
+              'No registered companies were found in the connected Supabase database. Verify this device is connected to the same Supabase project.',
+            reason: 'no_companies_found',
+          });
+          return;
+        }
+        res.status(401).json({
+          error: 'No company matches that email or name. Check your spelling or register a new company.',
+          reason: 'company_not_found',
+        });
         return;
       }
 
@@ -2560,11 +2696,18 @@ async function startServer(): Promise<void> {
         valid = verifyPinHash(secret, company.passwordHash);
       } else if (company.id === DEFAULT_ACTIVE_COMPANY_ID) {
         valid = await verifyPrimaryWorkspacePin(secret);
+      } else {
+        res.status(409).json({
+          error:
+            'This company record does not have a PIN saved in Supabase yet. Run the latest supabase/schema.sql migration in Supabase SQL Editor.',
+          reason: 'missing_password_hash',
+        });
+        return;
       }
 
       if (!valid) {
         recordFailedAttempt(ip);
-        res.status(401).json({ error: 'Invalid company details or PIN.' });
+        res.status(401).json({ error: 'Incorrect PIN for this company. Please try again.' });
         return;
       }
 
@@ -3484,6 +3627,111 @@ async function startServer(): Promise<void> {
     } catch (err) {
       const code = (err as { statusCode?: number })?.statusCode || 500;
       res.status(code).json({ error: err instanceof Error ? err.message : 'Could not delete company.' });
+    }
+  });
+
+  // ---------- Installed Devices Registry & Real-Time Remote Control ----------
+  app.post('/api/devices/heartbeat', async (req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const body = (req.body || {}) as Record<string, unknown>;
+      const deviceId =
+        typeof body.deviceId === 'string'
+          ? body.deviceId.trim()
+          : typeof req.headers['x-atelier-device-id'] === 'string'
+          ? req.headers['x-atelier-device-id'].trim()
+          : '';
+      if (!deviceId || deviceId.length < 6) {
+        res.status(400).json({ ok: false, error: 'Missing deviceId' });
+        return;
+      }
+      const { status, changed } = await deviceStore.upsertHeartbeat({
+        deviceId,
+        deviceName: typeof body.deviceName === 'string' ? body.deviceName : undefined,
+        platform: typeof body.platform === 'string' ? body.platform : undefined,
+        appMode: typeof body.appMode === 'string' ? body.appMode : undefined,
+        companyId: body.companyId === null ? null : typeof body.companyId === 'string' ? body.companyId : undefined,
+        companyName: body.companyName === null ? null : typeof body.companyName === 'string' ? body.companyName : undefined,
+        appVersion: typeof body.appVersion === 'string' ? body.appVersion : undefined,
+        userAgent: typeof body.userAgent === 'string' ? body.userAgent : undefined,
+      });
+      if (changed) {
+        void broadcastAdminDevicesUpdate();
+      }
+      res.json({ ok: true, status, serverTime: new Date().toISOString() });
+    } catch {
+      res.status(500).json({ ok: false, error: 'Could not update device heartbeat.' });
+    }
+  });
+
+  app.get('/api/admin/devices', requireAdmin, async (_req, res) => {
+    try {
+      res.setHeader('Cache-Control', 'no-store');
+      const payload = await deviceStore.buildOverview(getOnlineDeviceIds());
+      res.json(payload);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Could not load installed devices.',
+      });
+    }
+  });
+
+  app.patch('/api/admin/devices/:id', requireAdmin, async (req, res) => {
+    try {
+      const deviceId = String(req.params.id || '').trim();
+      const rawStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
+      if (rawStatus !== 'active' && rawStatus !== 'disabled') {
+        res.status(400).json({ error: 'Status must be "active" or "disabled".' });
+        return;
+      }
+      const callerDeviceId =
+        typeof req.headers['x-atelier-device-id'] === 'string'
+          ? req.headers['x-atelier-device-id'].trim()
+          : '';
+      if (rawStatus === 'disabled' && callerDeviceId && callerDeviceId === deviceId) {
+        res.status(400).json({ error: 'You cannot turn off the admin device you are currently using.' });
+        return;
+      }
+      const updated = await deviceStore.setStatus(deviceId, rawStatus as DeviceStatus);
+      if (!updated) {
+        res.status(404).json({ error: 'Device not found.' });
+        return;
+      }
+      broadcastDeviceControl(deviceId, rawStatus);
+      await broadcastAdminDevicesUpdate();
+      const payload = await deviceStore.buildOverview(getOnlineDeviceIds());
+      res.json({ ok: true, device: updated, overview: payload });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Could not update device status.',
+      });
+    }
+  });
+
+  app.delete('/api/admin/devices/:id', requireAdmin, async (req, res) => {
+    try {
+      const deviceId = String(req.params.id || '').trim();
+      const callerDeviceId =
+        typeof req.headers['x-atelier-device-id'] === 'string'
+          ? req.headers['x-atelier-device-id'].trim()
+          : '';
+      if (callerDeviceId && callerDeviceId === deviceId) {
+        res.status(400).json({ error: 'You cannot delete the admin device you are currently using.' });
+        return;
+      }
+      const deleted = await deviceStore.deleteDevice(deviceId);
+      if (!deleted) {
+        res.status(404).json({ error: 'Device not found.' });
+        return;
+      }
+      broadcastDeviceControl(deviceId, 'deleted');
+      await broadcastAdminDevicesUpdate();
+      const payload = await deviceStore.buildOverview(getOnlineDeviceIds());
+      res.json({ ok: true, overview: payload });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Could not delete device.',
+      });
     }
   });
 
