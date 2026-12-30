@@ -80,14 +80,14 @@ export const SalesView: React.FC = () => {
     const firstCustom = customPurchaseOptions.find((c) => c.remaining > 0);
     if (firstInStock) {
       setProductId(firstInStock.id);
-      setSellingPrice(String(firstInStock.sellingPrice));
+      setSellingPrice(firstInStock.sellingPrice > 0 ? String(firstInStock.sellingPrice) : '');
     } else if (firstCustom) {
       setProductId(firstCustom.key);
-      setSellingPrice(String(firstCustom.purchase.unitPrice));
+      setSellingPrice('');
     } else {
       const fallbackProd = availableProducts[0];
       setProductId(fallbackProd?.id || customPurchaseOptions[0]?.key || '');
-      setSellingPrice(fallbackProd ? String(fallbackProd.sellingPrice) : '');
+      setSellingPrice(fallbackProd && fallbackProd.sellingPrice > 0 ? String(fallbackProd.sellingPrice) : '');
     }
     setDateTime(toLocalDateTimeInputValue());
     setQuantity('1');
@@ -113,15 +113,10 @@ export const SalesView: React.FC = () => {
   const handleProductChange = (newId: string) => {
     setProductId(newId);
     if (newId.startsWith('CPUR:')) {
-      const cp = customPurchaseOptions.find((c) => c.key === newId);
-      if (cp) {
-        setSellingPrice(String(cp.purchase.unitPrice));
-      }
+      setSellingPrice('');
     } else {
       const p = data.products.find((item) => item.id === newId);
-      if (p) {
-        setSellingPrice(String(p.sellingPrice));
-      }
+      setSellingPrice(p && p.sellingPrice > 0 ? String(p.sellingPrice) : '');
     }
     setFormError(null);
   };
@@ -165,8 +160,8 @@ export const SalesView: React.FC = () => {
       setFormError('Quantity sold must be greater than zero.');
       return;
     }
-    if (!Number.isFinite(priceNum) || priceNum < 0) {
-      setFormError('Selling price cannot be negative.');
+    if (sellingPrice.trim() === '' || !Number.isFinite(priceNum) || priceNum < 0) {
+      setFormError('Please enter a valid non-negative selling price.');
       return;
     }
     if (selectedProduct && qtyNum > maxAllowedQty) {
@@ -539,7 +534,7 @@ export const SalesView: React.FC = () => {
                           <optgroup label="Inventory Products">
                             {availableProducts.map((p) => (
                               <option key={p.id} value={p.id} disabled={p.quantity <= 0}>
-                                {p.name} — Stock: {p.quantity} ({formatCurrency(p.sellingPrice, currency)})
+                                {p.name} — Stock: {p.quantity} (Cost: {formatCurrency(p.purchasePrice, currency)})
                               </option>
                             ))}
                           </optgroup>
@@ -620,9 +615,15 @@ export const SalesView: React.FC = () => {
                       step="any"
                       value={sellingPrice}
                       onChange={(e) => setSellingPrice(e.target.value)}
+                      placeholder="Enter selling price"
                       required
                       className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm font-mono tabular-nums text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
                     />
+                    {(selectedProduct || selectedCustomPurchase || editingSale) && (
+                      <p className="mt-1 text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55 tabular-nums">
+                        Purchase cost: <span className="font-mono">{formatCurrency(costUnit, currency)}</span>
+                      </p>
+                    )}
                   </div>
 
                   <div>

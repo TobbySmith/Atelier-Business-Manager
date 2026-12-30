@@ -43,7 +43,6 @@ export const InventoryView: React.FC = () => {
   const [name, setName] = useState('');
   const [category, setCategory] = useState('');
   const [purchasePrice, setPurchasePrice] = useState('');
-  const [sellingPrice, setSellingPrice] = useState('');
   const [quantity, setQuantity] = useState('0');
   const [minStockLevel, setMinStockLevel] = useState('5');
   const [supplier, setSupplier] = useState('');
@@ -70,7 +69,6 @@ export const InventoryView: React.FC = () => {
     setName('');
     setCategory('');
     setPurchasePrice('');
-    setSellingPrice('');
     setQuantity('0');
     setMinStockLevel('5');
     setSupplier('');
@@ -84,7 +82,6 @@ export const InventoryView: React.FC = () => {
     setName(product.name);
     setCategory(product.category);
     setPurchasePrice(String(Math.round(product.purchasePrice)));
-    setSellingPrice(String(product.sellingPrice));
     setQuantity(String(product.quantity));
     setMinStockLevel(String(product.minStockLevel));
     setSupplier(product.supplier);
@@ -97,7 +94,6 @@ export const InventoryView: React.FC = () => {
     setFormError(null);
 
     const pp = Number(purchasePrice);
-    const sp = Number(sellingPrice);
     const qty = Number(quantity);
     const min = Number(minStockLevel);
 
@@ -105,8 +101,8 @@ export const InventoryView: React.FC = () => {
       setFormError('Product name is required.');
       return;
     }
-    if (!Number.isFinite(pp) || pp < 0 || !Number.isFinite(sp) || sp < 0) {
-      setFormError('Purchase price and selling price must be valid non-negative numbers.');
+    if (!Number.isFinite(pp) || pp < 0) {
+      setFormError('Purchase price must be a valid non-negative number.');
       return;
     }
     if (!Number.isFinite(qty) || qty < 0 || !Number.isFinite(min) || min < 0) {
@@ -119,7 +115,6 @@ export const InventoryView: React.FC = () => {
         name,
         category,
         purchasePrice: pp,
-        sellingPrice: sp,
         quantity: qty,
         minStockLevel: min,
         supplier,
@@ -134,7 +129,6 @@ export const InventoryView: React.FC = () => {
         name,
         category,
         purchasePrice: pp,
-        sellingPrice: sp,
         quantity: qty,
         minStockLevel: min,
         supplier,
@@ -364,7 +358,7 @@ export const InventoryView: React.FC = () => {
           <EmptyState
             icon={Package}
             title="Your Inventory Catalog Is Empty"
-            description="Add your products with purchase cost, selling price, and minimum stock levels to begin tracking sales and stock valuation."
+            description="Add your products with purchase price and minimum stock levels. You will set the selling price when recording each sale."
             actionLabel="Add First Product"
             onAction={openAddModal}
           />
@@ -384,7 +378,7 @@ export const InventoryView: React.FC = () => {
                     <th className="px-4 py-3.5 whitespace-nowrap">Product Name</th>
                     <th className="px-4 py-3.5 whitespace-nowrap">Category</th>
                     <th className="px-4 py-3.5 text-right whitespace-nowrap">Avg Cost</th>
-                    <th className="px-4 py-3.5 text-right whitespace-nowrap">Selling Price</th>
+                    <th className="px-4 py-3.5 text-right whitespace-nowrap">Last Sale Price</th>
                     <th className="px-4 py-3.5 text-right whitespace-nowrap">Qty Available</th>
                     <th className="px-4 py-3.5 text-right whitespace-nowrap">Inventory Value</th>
                     <th className="px-4 py-3.5 whitespace-nowrap">Status</th>
@@ -415,7 +409,13 @@ export const InventoryView: React.FC = () => {
                           {formatCurrency(p.purchasePrice, currency)}
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums text-[#090909] dark:text-[#FFFFFF] whitespace-nowrap">
-                          {formatCurrency(p.sellingPrice, currency)}
+                          {p.sellingPrice > 0 ? (
+                            formatCurrency(p.sellingPrice, currency)
+                          ) : (
+                            <span className="font-sans text-xs text-[#090909]/45 dark:text-[#FFFFFF]/45">
+                              Set at sale
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-right font-mono font-semibold tabular-nums text-[#090909] dark:text-[#FFFFFF] whitespace-nowrap">
                           {p.quantity}{' '}
@@ -609,7 +609,7 @@ export const InventoryView: React.FC = () => {
                   />
                 </div>
 
-                <div>
+                <div className="sm:col-span-2">
                   <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1.5">
                     Purchase Price / Avg Cost ({currency}) *
                   </label>
@@ -619,24 +619,13 @@ export const InventoryView: React.FC = () => {
                     step="any"
                     value={purchasePrice}
                     onChange={(e) => setPurchasePrice(e.target.value)}
+                    placeholder="Enter unit purchase price"
                     required
                     className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm font-mono tabular-nums text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
                   />
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1.5">
-                    Selling Price ({currency}) *
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    value={sellingPrice}
-                    onChange={(e) => setSellingPrice(e.target.value)}
-                    required
-                    className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3.5 py-2.5 text-sm font-mono tabular-nums text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
-                  />
+                  <p className="mt-1 text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                    Selling price is entered when you record a sale.
+                  </p>
                 </div>
 
                 <div>

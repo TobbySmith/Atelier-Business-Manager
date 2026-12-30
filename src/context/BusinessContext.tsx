@@ -282,7 +282,12 @@ interface BusinessContextValue {
   adminFetchMigrationSql: () => Promise<string | null>;
 
   // Products
-  addProduct: (input: Omit<Product, 'id' | 'dateAdded'> & { dateAdded?: string }) => ActionResult & { product?: Product };
+  addProduct: (
+    input: Omit<Product, 'id' | 'dateAdded' | 'sellingPrice'> & {
+      dateAdded?: string;
+      sellingPrice?: number;
+    }
+  ) => ActionResult & { product?: Product };
   updateProduct: (id: string, updates: Partial<Omit<Product, 'id'>>) => ActionResult;
   deleteProduct: (id: string) => ActionResult;
 
@@ -2922,10 +2927,19 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   const addProduct = useCallback(
-    (input: Omit<Product, 'id' | 'dateAdded'> & { dateAdded?: string }): ActionResult & { product?: Product } => {
+    (
+      input: Omit<Product, 'id' | 'dateAdded' | 'sellingPrice'> & {
+        dateAdded?: string;
+        sellingPrice?: number;
+      }
+    ): ActionResult & { product?: Product } => {
       const name = input.name.trim();
       if (!name) return { ok: false, error: 'Product name is required.' };
-      if (input.purchasePrice < 0 || input.sellingPrice < 0) {
+      const resolvedSellingPrice =
+        input.sellingPrice !== undefined && Number.isFinite(Number(input.sellingPrice))
+          ? Number(input.sellingPrice)
+          : 0;
+      if (input.purchasePrice < 0 || resolvedSellingPrice < 0) {
         return { ok: false, error: 'Prices cannot be negative.' };
       }
       if (input.quantity < 0 || input.minStockLevel < 0) {
@@ -2939,7 +2953,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         name,
         category: input.category.trim() || 'General',
         purchasePrice: Number(input.purchasePrice),
-        sellingPrice: Number(input.sellingPrice),
+        sellingPrice: resolvedSellingPrice,
         quantity: Number(input.quantity),
         minStockLevel: Number(input.minStockLevel),
         supplier: input.supplier.trim() || 'Unspecified',
@@ -3131,7 +3145,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const resolvedSellingPrice =
             Number.isFinite(input.sellingPrice) && (input.sellingPrice as number) >= 0
               ? Number(input.sellingPrice)
-              : Number(input.unitPrice);
+              : 0;
           const newProduct: Product = {
             id: newProductId,
             name: customName,
@@ -3637,7 +3651,15 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       const nextData: BusinessData = {
         ...data,
         products: data.products.map((p) =>
-          p.id === product.id ? { ...p, quantity: newQty } : p
+          p.id === product.id
+            ? {
+                ...p,
+                quantity: newQty,
+                ...(Number(input.sellingPrice) > 0
+                  ? { sellingPrice: Number(input.sellingPrice) }
+                  : {}),
+              }
+            : p
         ),
         sales: [newSale, ...data.sales],
         stockMovements: [newMovement, ...data.stockMovements],

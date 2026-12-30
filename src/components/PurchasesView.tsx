@@ -36,7 +36,6 @@ export const PurchasesView: React.FC = () => {
   const [customProductName, setCustomProductName] = useState('');
   const [addToInventory, setAddToInventory] = useState(false);
   const [customCategory, setCustomCategory] = useState('General');
-  const [customSellingPrice, setCustomSellingPrice] = useState('');
   const [date, setDate] = useState(() => toLocalDateTimeInputValue());
   const [supplier, setSupplier] = useState('');
   const [quantity, setQuantity] = useState('1');
@@ -67,7 +66,7 @@ export const PurchasesView: React.FC = () => {
   const openQuickSell = (purchase: Purchase) => {
     setSellTarget(purchase);
     setSellQty('1');
-    setSellPrice(String(Math.round(purchase.unitPrice)));
+    setSellPrice('');
     setSellMethod('Cash');
     setSellCustomer('');
     setSellNotes('');
@@ -124,7 +123,6 @@ export const PurchasesView: React.FC = () => {
     setCustomProductName('');
     setAddToInventory(false);
     setCustomCategory('General');
-    setCustomSellingPrice('');
     setDate(toLocalDateTimeInputValue());
     setSupplier(mode === 'inventory' ? first?.supplier || '' : '');
     setQuantity('1');
@@ -144,7 +142,6 @@ export const PurchasesView: React.FC = () => {
     setCustomProductName(purchase.productName);
     setAddToInventory(false);
     setCustomCategory('General');
-    setCustomSellingPrice('');
     setDate(toLocalDateTimeInputValue(new Date(purchase.date)));
     setSupplier(purchase.supplier);
     setQuantity(String(purchase.quantity));
@@ -223,17 +220,12 @@ export const PurchasesView: React.FC = () => {
         return;
       }
     } else if (purchaseMode === 'custom') {
-      const sellNum =
-        customSellingPrice.trim() !== '' && Number.isFinite(Number(customSellingPrice))
-          ? Math.max(0, Number(customSellingPrice))
-          : priceNum;
       const res = recordPurchase({
         date: isoDate,
         supplier,
         customProductName: customProductName.trim(),
         addToInventory,
         category: customCategory.trim() || 'General',
-        sellingPrice: sellNum,
         quantity: qtyNum,
         unitPrice: priceNum,
         paymentMethod,
@@ -632,33 +624,20 @@ export const PurchasesView: React.FC = () => {
                       </label>
 
                       {addToInventory && (
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-1">
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
-                              Category
-                            </label>
-                            <input
-                              type="text"
-                              value={customCategory}
-                              onChange={(e) => setCustomCategory(e.target.value)}
-                              placeholder="General"
-                              className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-3 py-2 text-xs text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
-                            />
-                          </div>
-                          <div>
-                            <label className="block text-[11px] font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
-                              Selling Price ({currency})
-                            </label>
-                            <input
-                              type="number"
-                              min="0"
-                              step="any"
-                              value={customSellingPrice}
-                              onChange={(e) => setCustomSellingPrice(e.target.value)}
-                              placeholder={unitPrice || 'Same as unit cost'}
-                              className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-3 py-2 text-xs font-mono tabular-nums text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
-                            />
-                          </div>
+                        <div className="pt-1">
+                          <label className="block text-[11px] font-semibold text-[#090909] dark:text-[#FFFFFF] mb-1">
+                            Category
+                          </label>
+                          <input
+                            type="text"
+                            value={customCategory}
+                            onChange={(e) => setCustomCategory(e.target.value)}
+                            placeholder="General"
+                            className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-3 py-2 text-xs text-[#090909] dark:text-[#FFFFFF] focus:border-[#D4AF37] focus:outline-none"
+                          />
+                          <p className="mt-1 text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
+                            Selling price will be entered when you record each sale.
+                          </p>
                         </div>
                       )}
                     </div>
@@ -865,6 +844,7 @@ export const PurchasesView: React.FC = () => {
                       step="any"
                       value={sellPrice}
                       onChange={(e) => setSellPrice(e.target.value)}
+                      placeholder={`Cost: ${Math.round(sellTarget.unitPrice)}`}
                       required
                       className="w-full rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#181818] px-3 py-2 text-sm font-mono tabular-nums focus:border-[#D4AF37] focus:outline-none"
                     />
