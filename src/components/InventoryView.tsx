@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Download,
@@ -30,6 +30,7 @@ export const InventoryView: React.FC = () => {
     addProduct,
     updateProduct,
     deleteProduct,
+    deleteProductsBulk,
     clearProductSellingPrice,
     clearUnsoldSellingPrices,
     setActiveSection,
@@ -45,9 +46,12 @@ export const InventoryView: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const [confirmDeleteSelected, setConfirmDeleteSelected] = useState(false);
   const [confirmClearAllPrices, setConfirmClearAllPrices] = useState(false);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
 
   // Form state
   const [name, setName] = useState('');
@@ -175,6 +179,56 @@ export const InventoryView: React.FC = () => {
       );
     });
   }, [data.products, search, categoryFilter, stockFilter]);
+
+  // Prune any selected IDs that were removed (locally or on another device in real time)
+  useEffect(() => {
+    const existingIds = new Set(data.products.map((p) => p.id));
+    setSelectedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (existingIds.has(id)) {
+          next.add(id);
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [data.products]);
+
+  const allFilteredSelected =
+    filteredProducts.length > 0 && filteredProducts.every((p) => selectedIds.has(p.id));
+  const someFilteredSelected =
+    filteredProducts.some((p) => selectedIds.has(p.id)) && !allFilteredSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someFilteredSelected;
+    }
+  }, [someFilteredSelected]);
+
+  const toggleSelectProduct = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleSelectAllFiltered = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allFilteredSelected) {
+        for (const p of filteredProducts) next.delete(p.id);
+      } else {
+        for (const p of filteredProducts) next.add(p.id);
+      }
+      return next;
+    });
+  };
 
   const filteredMovements = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -397,11 +451,51 @@ export const InventoryView: React.FC = () => {
             description="Try adjusting your search term or category/stock filters."
           />
         ) : (
-          <div className="overflow-hidden rounded-2xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#FFFFFF] dark:bg-[#121212] shadow-xs">
+          <div className="space-y-3">
+            {selectedIds.size > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[#DC2626]/40 bg-[#DC2626]/[0.06] dark:bg-[#DC2626]/12 px-4 py-3">
+                <div className="flex items-center gap-2.5 text-sm font-semibold text-[#090909] dark:text-[#FFFFFF]">
+                  <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-lg bg-[#DC2626] px-1.5 font-mono text-xs text-[#FFFFFF]">
+                    {selectedIds.size}
+                  </span>
+                  <span>
+                    {selectedIds.size} product{selectedIds.size === 1 ? '' : 's'} selected
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedIds(new Set())}
+                    className="rounded-xl border border-[#090909]/20 dark:border-[#FFFFFF]/20 bg-[#FFFFFF] dark:bg-[#121212] px-3.5 py-2 text-xs font-semibold text-[#090909] dark:text-[#FFFFFF] transition-colors hover:border-[#D4AF37] whitespace-nowrap"
+                  >
+                    Clear Selection
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteSelected(true)}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-[#DC2626] px-4 py-2 text-xs font-semibold text-[#FFFFFF] shadow-sm transition-opacity hover:opacity-90 whitespace-nowrap"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Delete Selected ({selectedIds.size})
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="overflow-hidden rounded-2xl border border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#FFFFFF] dark:bg-[#121212] shadow-xs">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-[#090909]/10 dark:border-[#FFFFFF]/12 bg-[#090909] dark:bg-[#181818] text-xs font-medium text-[#FFFFFF]">
                   <tr>
+                    <th className="w-10 px-3 py-3.5 text-center">
+                      <input
+                        ref={selectAllRef}
+                        type="checkbox"
+                        checked={allFilteredSelected}
+                        onChange={toggleSelectAllFiltered}
+                        aria-label="Select all visible products"
+                        className="h-4 w-4 cursor-pointer rounded border-[#FFFFFF]/40 accent-[#D4AF37]"
+                      />
+                    </th>
                     <th className="px-4 py-3.5 whitespace-nowrap">Product ID</th>
                     <th className="px-4 py-3.5 whitespace-nowrap">Product Name</th>
                     <th className="px-4 py-3.5 whitespace-nowrap">Category</th>
@@ -419,8 +513,25 @@ export const InventoryView: React.FC = () => {
                     const invVal = Math.max(0, p.quantity) * Math.max(0, p.purchasePrice);
                     const isOut = p.quantity <= 0;
                     const isLow = p.quantity > 0 && p.quantity <= p.minStockLevel;
+                    const isSelected = selectedIds.has(p.id);
                     return (
-                      <tr key={p.id} className="transition-colors hover:bg-[#D4AF37]/5 dark:hover:bg-[#D4AF37]/10">
+                      <tr
+                        key={p.id}
+                        className={`transition-colors ${
+                          isSelected
+                            ? 'bg-[#DC2626]/[0.05] dark:bg-[#DC2626]/10'
+                            : 'hover:bg-[#D4AF37]/5 dark:hover:bg-[#D4AF37]/10'
+                        }`}
+                      >
+                        <td className="w-10 px-3 py-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isSelected}
+                            onChange={() => toggleSelectProduct(p.id)}
+                            aria-label={`Select ${p.name}`}
+                            className="h-4 w-4 cursor-pointer rounded border-[#090909]/30 dark:border-[#FFFFFF]/30 accent-[#D4AF37]"
+                          />
+                        </td>
                         <td className="px-4 py-3 font-mono text-xs text-[#090909]/75 dark:text-[#FFFFFF]/75 whitespace-nowrap">
                           {p.id}
                         </td>
@@ -517,6 +628,7 @@ export const InventoryView: React.FC = () => {
                 </tbody>
               </table>
             </div>
+          </div>
           </div>
         )
       ) : filteredMovements.length === 0 ? (
@@ -926,6 +1038,18 @@ export const InventoryView: React.FC = () => {
           setConfirmClearAllPrices(false);
         }}
         onCancel={() => setConfirmClearAllPrices(false)}
+      />
+
+      <ConfirmModal
+        open={confirmDeleteSelected}
+        title="Delete Selected Products"
+        message={`Delete ${selectedIds.size} selected product${selectedIds.size === 1 ? '' : 's'} from your active inventory catalog? This updates in real time across all connected devices. Existing historical sales and purchases will remain intact in your financial statements.`}
+        onConfirm={() => {
+          deleteProductsBulk(Array.from(selectedIds));
+          setSelectedIds(new Set());
+          setConfirmDeleteSelected(false);
+        }}
+        onCancel={() => setConfirmDeleteSelected(false)}
       />
     </div>
   );

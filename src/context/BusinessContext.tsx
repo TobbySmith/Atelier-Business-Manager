@@ -290,6 +290,7 @@ interface BusinessContextValue {
   ) => ActionResult & { product?: Product };
   updateProduct: (id: string, updates: Partial<Omit<Product, 'id'>>) => ActionResult;
   deleteProduct: (id: string) => ActionResult;
+  deleteProductsBulk: (ids: string[]) => ActionResult & { count?: number };
   clearProductSellingPrice: (id: string) => ActionResult;
   clearUnsoldSellingPrices: () => ActionResult & { count?: number };
 
@@ -3114,6 +3115,58 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [data, persist, showToast]
   );
 
+  const deleteProductsBulk = useCallback(
+    (ids: string[]): ActionResult & { count?: number } => {
+      const idSet = new Set(ids.filter(Boolean));
+      const targets = data.products.filter((p) => idSet.has(p.id));
+      if (targets.length === 0) {
+        return { ok: false, error: 'No matching products selected.' };
+      }
+
+      const targetIds = new Set(targets.map((p) => p.id));
+      const nowIso = new Date().toISOString();
+      const ts = Date.now();
+      const movements = [...data.stockMovements];
+      const ops: PendingMutationOp[] = [];
+
+      for (const existing of targets) {
+        ops.push({ kind: 'delete', collection: 'products', id: existing.id, timestamp: ts });
+        if (existing.quantity > 0) {
+          const movId = generateId('MOV');
+          movements.unshift({
+            id: movId,
+            date: nowIso,
+            productId: existing.id,
+            productName: existing.name,
+            type: 'adjustment',
+            quantityChange: -existing.quantity,
+            unitCost: existing.purchasePrice,
+            totalValueChange: -(existing.quantity * existing.purchasePrice),
+            balanceAfter: 0,
+            referenceId: existing.id,
+            notes: 'Product removed from active catalog (bulk delete)',
+          });
+          ops.push({ kind: 'upsert', collection: 'stockMovements', id: movId, timestamp: ts });
+        }
+      }
+
+      const nextData: BusinessData = {
+        ...data,
+        products: data.products.filter((p) => !targetIds.has(p.id)),
+        stockMovements: movements,
+      };
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to delete selected products.' };
+      }
+      showToast(
+        `Deleted ${targets.length} product${targets.length === 1 ? '' : 's'} from inventory`,
+        'neutral'
+      );
+      return { ok: true, count: targets.length };
+    },
+    [data, persist, showToast]
+  );
+
   const clearProductSellingPrice = useCallback(
     (id: string): ActionResult => {
       const existing = data.products.find((p) => p.id === id);
@@ -4910,6 +4963,7 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         addProduct,
         updateProduct,
         deleteProduct,
+        deleteProductsBulk,
         clearProductSellingPrice,
         clearUnsoldSellingPrices,
         recordPurchase,
