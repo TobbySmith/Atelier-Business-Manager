@@ -290,6 +290,8 @@ interface BusinessContextValue {
   ) => ActionResult & { product?: Product };
   updateProduct: (id: string, updates: Partial<Omit<Product, 'id'>>) => ActionResult;
   deleteProduct: (id: string) => ActionResult;
+  clearProductSellingPrice: (id: string) => ActionResult;
+  clearUnsoldSellingPrices: () => ActionResult & { count?: number };
 
   // Purchases
   recordPurchase: (input: {
@@ -3112,6 +3114,67 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [data, persist, showToast]
   );
 
+  const clearProductSellingPrice = useCallback(
+    (id: string): ActionResult => {
+      const existing = data.products.find((p) => p.id === id);
+      if (!existing) return { ok: false, error: 'Product not found.' };
+      if (data.sales.some((s) => s.productId === id)) {
+        return {
+          ok: false,
+          error: 'Cannot delete the selling price of a product that already has recorded sales.',
+        };
+      }
+      if (existing.sellingPrice <= 0) {
+        return { ok: true };
+      }
+
+      const updated: Product = { ...existing, sellingPrice: 0 };
+      const nextData: BusinessData = {
+        ...data,
+        products: data.products.map((p) => (p.id === id ? updated : p)),
+      };
+      const ops: PendingMutationOp[] = [
+        { kind: 'upsert', collection: 'products', id: updated.id, timestamp: Date.now() },
+      ];
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to clear selling price.' };
+      }
+      showToast(`Deleted selling price for "${updated.name}"`, 'neutral');
+      return { ok: true };
+    },
+    [data, persist, showToast]
+  );
+
+  const clearUnsoldSellingPrices = useCallback((): ActionResult & { count?: number } => {
+    const soldIds = new Set(data.sales.map((s) => s.productId));
+    const targets = data.products.filter((p) => p.sellingPrice > 0 && !soldIds.has(p.id));
+    if (targets.length === 0) {
+      return { ok: true, count: 0 };
+    }
+    const targetIds = new Set(targets.map((p) => p.id));
+    const ts = Date.now();
+    const ops: PendingMutationOp[] = targets.map((p) => ({
+      kind: 'upsert',
+      collection: 'products',
+      id: p.id,
+      timestamp: ts,
+    }));
+    const nextData: BusinessData = {
+      ...data,
+      products: data.products.map((p) =>
+        targetIds.has(p.id) ? { ...p, sellingPrice: 0 } : p
+      ),
+    };
+    if (!persist(nextData, ops)) {
+      return { ok: false, error: 'Failed to clear unsold selling prices.' };
+    }
+    showToast(
+      `Deleted selling price for ${targets.length} unsold product${targets.length === 1 ? '' : 's'}`,
+      'neutral'
+    );
+    return { ok: true, count: targets.length };
+  }, [data, persist, showToast]);
+
   const recordPurchase = useCallback(
     (input: {
       date: string;
@@ -4847,6 +4910,8 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         addProduct,
         updateProduct,
         deleteProduct,
+        clearProductSellingPrice,
+        clearUnsoldSellingPrices,
         recordPurchase,
         updatePurchase,
         deletePurchase,

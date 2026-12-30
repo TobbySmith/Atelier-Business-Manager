@@ -25,7 +25,16 @@ import { ConfirmModal } from './ConfirmModal';
 import { EmptyState } from './EmptyState';
 
 export const InventoryView: React.FC = () => {
-  const { data, addProduct, updateProduct, deleteProduct, setActiveSection } = useBusiness();
+  const {
+    data,
+    addProduct,
+    updateProduct,
+    deleteProduct,
+    clearProductSellingPrice,
+    clearUnsoldSellingPrices,
+    setActiveSection,
+    showToast,
+  } = useBusiness();
   const { currency, dateFormat } = data.settings;
 
   const [tab, setTab] = useState<'catalog' | 'movements'>('catalog');
@@ -36,6 +45,7 @@ export const InventoryView: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [confirmClearAllPrices, setConfirmClearAllPrices] = useState(false);
   const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -61,6 +71,14 @@ export const InventoryView: React.FC = () => {
   const totalUnits = useMemo(
     () => data.products.reduce((s, p) => s + p.quantity, 0),
     [data.products]
+  );
+  const soldProductIds = useMemo(
+    () => new Set(data.sales.map((s) => s.productId)),
+    [data.sales]
+  );
+  const unsoldPricedProducts = useMemo(
+    () => data.products.filter((p) => p.sellingPrice > 0 && !soldProductIds.has(p.id)),
+    [data.products, soldProductIds]
   );
 
   const openAddModal = () => {
@@ -207,6 +225,16 @@ export const InventoryView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {unsoldPricedProducts.length > 0 && tab === 'catalog' && (
+            <button
+              type="button"
+              onClick={() => setConfirmClearAllPrices(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#DC2626]/35 bg-[#FFFFFF] dark:bg-[#121212] px-4 py-2.5 text-xs font-semibold text-[#DC2626] dark:text-[#F87171] transition-colors hover:bg-[#DC2626] hover:text-[#FFFFFF] whitespace-nowrap shrink-0"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Clear Unsold Prices ({unsoldPricedProducts.length})
+            </button>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -410,7 +438,23 @@ export const InventoryView: React.FC = () => {
                         </td>
                         <td className="px-4 py-3 text-right font-mono tabular-nums text-[#090909] dark:text-[#FFFFFF] whitespace-nowrap">
                           {p.sellingPrice > 0 ? (
-                            formatCurrency(p.sellingPrice, currency)
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <span>{formatCurrency(p.sellingPrice, currency)}</span>
+                              {!soldProductIds.has(p.id) && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const res = clearProductSellingPrice(p.id);
+                                    if (!res.ok && res.error) showToast(res.error, 'neutral');
+                                  }}
+                                  title="Delete unused selling price (not sold yet)"
+                                  aria-label={`Delete selling price for ${p.name}`}
+                                  className="rounded-md p-1 text-[#DC2626]/80 dark:text-[#F87171]/80 transition-colors hover:bg-[#DC2626] hover:text-[#FFFFFF]"
+                                >
+                                  <X className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
                           ) : (
                             <span className="font-sans text-xs text-[#090909]/45 dark:text-[#FFFFFF]/45">
                               Set at sale
@@ -626,6 +670,33 @@ export const InventoryView: React.FC = () => {
                   <p className="mt-1 text-[11px] text-[#090909]/55 dark:text-[#FFFFFF]/55">
                     Selling price is entered when you record a sale.
                   </p>
+                  {editingProduct &&
+                    editingProduct.sellingPrice > 0 &&
+                    !soldProductIds.has(editingProduct.id) && (
+                      <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border border-[#DC2626]/30 bg-[#DC2626]/[0.05] px-3 py-2">
+                        <span className="text-xs text-[#090909]/80 dark:text-[#FFFFFF]/80">
+                          Old selling price (not sold yet):{' '}
+                          <strong className="font-mono">
+                            {formatCurrency(editingProduct.sellingPrice, currency)}
+                          </strong>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const res = clearProductSellingPrice(editingProduct.id);
+                            if (res.ok) {
+                              setEditingProduct({ ...editingProduct, sellingPrice: 0 });
+                            } else if (res.error) {
+                              setFormError(res.error);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-[#DC2626] px-2.5 py-1 text-[11px] font-semibold text-[#FFFFFF] transition-opacity hover:opacity-90 whitespace-nowrap shrink-0"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Delete Price
+                        </button>
+                      </div>
+                    )}
                 </div>
 
                 <div>
@@ -844,6 +915,17 @@ export const InventoryView: React.FC = () => {
           }
         }}
         onCancel={() => setDeleteTarget(null)}
+      />
+
+      <ConfirmModal
+        open={confirmClearAllPrices}
+        title="Delete Unsold Selling Prices"
+        message={`Remove the existing selling price from ${unsoldPricedProducts.length} product${unsoldPricedProducts.length === 1 ? '' : 's'} that have not been sold yet? This updates in real time across all connected devices. Products that already have recorded sales will not be changed.`}
+        onConfirm={() => {
+          clearUnsoldSellingPrices();
+          setConfirmClearAllPrices(false);
+        }}
+        onCancel={() => setConfirmClearAllPrices(false)}
       />
     </div>
   );
