@@ -121,6 +121,9 @@ function createEmptyData(): BusinessData {
     employees: [],
     salaryPayments: [],
     taxRecords: [],
+    yearPlans: [],
+    debtors: [],
+    kanbanTasks: [],
     settings: { ...DEFAULT_SETTINGS, taxSettings: { ...DEFAULT_TAX_SETTINGS } },
   };
 }
@@ -725,6 +728,9 @@ const VALID_SYNC_COLLECTIONS = new Set<SyncCollection>([
   'employees',
   'salaryPayments',
   'taxRecords',
+  'yearPlans',
+  'debtors',
+  'kanbanTasks',
 ]);
 
 function createEmptyDataForCompany(companyId: string, fallbackName?: string, currency = 'RWF'): BusinessData {
@@ -740,6 +746,9 @@ function createEmptyDataForCompany(companyId: string, fallbackName?: string, cur
     employees: [],
     salaryPayments: [],
     taxRecords: [],
+    yearPlans: [],
+    debtors: [],
+    kanbanTasks: [],
     settings: {
       ...DEFAULT_SETTINGS,
       businessName: (fallbackName || 'My Company').trim() || 'My Company',
@@ -793,6 +802,9 @@ function computeStateHash(data: BusinessData): string {
     employees: data.employees || [],
     salaryPayments: data.salaryPayments || [],
     taxRecords: data.taxRecords || [],
+    yearPlans: data.yearPlans || [],
+    debtors: data.debtors || [],
+    kanbanTasks: data.kanbanTasks || [],
     settings: data.settings,
   });
   return crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 24);
@@ -1259,6 +1271,9 @@ async function loadAuthoritativeData(
         employees,
         salaryPayments,
         taxRecords,
+        yearPlans: Array.isArray(localMirror.yearPlans) ? localMirror.yearPlans : [],
+        debtors: Array.isArray(localMirror.debtors) ? localMirror.debtors : [],
+        kanbanTasks: Array.isArray(localMirror.kanbanTasks) ? localMirror.kanbanTasks : [],
         settings,
       };
       writeLocalFileJson(files.dataFile, hydrated);
@@ -1283,6 +1298,9 @@ async function loadAuthoritativeData(
     employees: Array.isArray(fallback.employees) ? fallback.employees : [],
     salaryPayments: Array.isArray(fallback.salaryPayments) ? fallback.salaryPayments : [],
     taxRecords: Array.isArray(fallback.taxRecords) ? fallback.taxRecords : [],
+    yearPlans: Array.isArray(fallback.yearPlans) ? fallback.yearPlans : [],
+    debtors: Array.isArray(fallback.debtors) ? fallback.debtors : [],
+    kanbanTasks: Array.isArray(fallback.kanbanTasks) ? fallback.kanbanTasks : [],
   };
 }
 
@@ -1651,6 +1669,9 @@ function validateBusinessData(body: unknown): BusinessData | null {
     employees: Array.isArray(candidate.employees) ? candidate.employees : [],
     salaryPayments: Array.isArray(candidate.salaryPayments) ? candidate.salaryPayments : [],
     taxRecords: Array.isArray(candidate.taxRecords) ? candidate.taxRecords : [],
+    yearPlans: Array.isArray(candidate.yearPlans) ? candidate.yearPlans : [],
+    debtors: Array.isArray(candidate.debtors) ? candidate.debtors : [],
+    kanbanTasks: Array.isArray(candidate.kanbanTasks) ? candidate.kanbanTasks : [],
     settings: {
       businessName:
         String(candidate.settings.businessName || DEFAULT_SETTINGS.businessName) ===

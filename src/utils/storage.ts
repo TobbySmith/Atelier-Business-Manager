@@ -2,14 +2,17 @@ import {
   BackupPayload,
   BusinessData,
   BusinessSettings,
+  DebtorRecord,
   Employee,
   Expense,
+  KanbanTask,
   Product,
   Purchase,
   SalaryPayment,
   Sale,
   StockMovement,
   TaxRecord,
+  YearPlanItem,
 } from '../types/business';
 import { triggerFileDownload } from './fileDownload';
 
@@ -22,6 +25,9 @@ const BASE_KEYS = {
   employees: 'dbm_employees_v1',
   salaryPayments: 'dbm_salary_payments_v1',
   taxRecords: 'dbm_tax_records_v1',
+  yearPlans: 'dbm_year_plans_v1',
+  debtors: 'dbm_debtors_v1',
+  kanbanTasks: 'dbm_kanban_tasks_v1',
   settings: 'dbm_settings_v1',
 } as const;
 
@@ -68,6 +74,9 @@ function getKeys(companyId?: string) {
     employees: `${prefix}employees_v1`,
     salaryPayments: `${prefix}salary_payments_v1`,
     taxRecords: `${prefix}tax_records_v1`,
+    yearPlans: `${prefix}year_plans_v1`,
+    debtors: `${prefix}debtors_v1`,
+    kanbanTasks: `${prefix}kanban_tasks_v1`,
     settings: `${prefix}settings_v1`,
   };
 }
@@ -120,6 +129,9 @@ export function createEmptyBusinessData(businessName = 'Rafotech', currency = 'R
     employees: [],
     salaryPayments: [],
     taxRecords: [],
+    yearPlans: [],
+    debtors: [],
+    kanbanTasks: [],
     settings: {
       ...DEFAULT_SETTINGS,
       businessName,
@@ -155,6 +167,9 @@ export function loadBusinessData(companyId?: string): { data: BusinessData; erro
     const employeesRaw = safeParseJson<unknown>(localStorage.getItem(keys.employees), []);
     const salaryPaymentsRaw = safeParseJson<unknown>(localStorage.getItem(keys.salaryPayments), []);
     const taxRecordsRaw = safeParseJson<unknown>(localStorage.getItem(keys.taxRecords), []);
+    const yearPlansRaw = safeParseJson<unknown>(localStorage.getItem(keys.yearPlans), []);
+    const debtorsRaw = safeParseJson<unknown>(localStorage.getItem(keys.debtors), []);
+    const kanbanTasksRaw = safeParseJson<unknown>(localStorage.getItem(keys.kanbanTasks), []);
     const fallbackName = ns === 'rafotech' ? DEFAULT_SETTINGS.businessName : 'My Company';
     const settingsRaw = safeParseJson<Partial<BusinessSettings>>(
       localStorage.getItem(keys.settings),
@@ -210,6 +225,15 @@ export function loadBusinessData(companyId?: string): { data: BusinessData; erro
         taxRecords: isArrayOfObjects(taxRecordsRaw)
           ? (taxRecordsRaw as unknown as TaxRecord[])
           : [],
+        yearPlans: isArrayOfObjects(yearPlansRaw)
+          ? (yearPlansRaw as unknown as YearPlanItem[])
+          : [],
+        debtors: isArrayOfObjects(debtorsRaw)
+          ? (debtorsRaw as unknown as DebtorRecord[])
+          : [],
+        kanbanTasks: isArrayOfObjects(kanbanTasksRaw)
+          ? (kanbanTasksRaw as unknown as KanbanTask[])
+          : [],
         settings,
       },
       error: null,
@@ -239,6 +263,9 @@ export function saveBusinessData(
     localStorage.setItem(keys.employees, JSON.stringify(data.employees || []));
     localStorage.setItem(keys.salaryPayments, JSON.stringify(data.salaryPayments || []));
     localStorage.setItem(keys.taxRecords, JSON.stringify(data.taxRecords || []));
+    localStorage.setItem(keys.yearPlans, JSON.stringify(data.yearPlans || []));
+    localStorage.setItem(keys.debtors, JSON.stringify(data.debtors || []));
+    localStorage.setItem(keys.kanbanTasks, JSON.stringify(data.kanbanTasks || []));
     localStorage.setItem(keys.settings, JSON.stringify(data.settings));
     if (data.settings.themeMode === 'dark' || data.settings.themeMode === 'light') {
       localStorage.setItem(THEME_STORAGE_KEY, data.settings.themeMode);
@@ -353,6 +380,9 @@ export function parseBackupJson(rawText: string): {
         employees: Array.isArray(candidate.employees) ? candidate.employees : [],
         salaryPayments: Array.isArray(candidate.salaryPayments) ? candidate.salaryPayments : [],
         taxRecords: Array.isArray(candidate.taxRecords) ? candidate.taxRecords : [],
+        yearPlans: Array.isArray(candidate.yearPlans) ? candidate.yearPlans : [],
+        debtors: Array.isArray(candidate.debtors) ? candidate.debtors : [],
+        kanbanTasks: Array.isArray(candidate.kanbanTasks) ? candidate.kanbanTasks : [],
         settings,
       },
       error: null,

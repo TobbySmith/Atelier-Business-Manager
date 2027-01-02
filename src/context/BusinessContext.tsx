@@ -2,8 +2,12 @@ import React, { createContext, useCallback, useContext, useEffect, useRef, useSt
 import {
   BusinessData,
   BusinessSettings,
+  DebtorPayment,
+  DebtorRecord,
   Employee,
   Expense,
+  KanbanStatus,
+  KanbanTask,
   NavSection,
   Product,
   Purchase,
@@ -11,6 +15,7 @@ import {
   Sale,
   StockMovement,
   TaxRecord,
+  YearPlanItem,
 } from '../types/business';
 import type { RwandaInflationPayload } from '../types/inflation';
 import type {
@@ -385,6 +390,43 @@ interface BusinessContextValue {
     alsoRecordExpense?: boolean
   ) => ActionResult;
   deleteTaxRecord: (id: string, removeLinkedExpense?: boolean) => ActionResult;
+
+  // Year Planner
+  addYearPlan: (
+    input: Omit<YearPlanItem, 'id' | 'createdAt' | 'updatedAt'>
+  ) => ActionResult & { item?: YearPlanItem };
+  updateYearPlan: (
+    id: string,
+    updates: Partial<Omit<YearPlanItem, 'id' | 'createdAt' | 'updatedAt'>>
+  ) => ActionResult;
+  deleteYearPlan: (id: string) => ActionResult;
+
+  // Debtors Management
+  addDebtor: (
+    input: Omit<DebtorRecord, 'id' | 'payments' | 'status' | 'createdAt' | 'updatedAt'>
+  ) => ActionResult & { debtor?: DebtorRecord };
+  updateDebtor: (
+    id: string,
+    updates: Partial<Omit<DebtorRecord, 'id' | 'payments' | 'createdAt' | 'updatedAt'>>
+  ) => ActionResult;
+  recordDebtorPayment: (
+    debtorId: string,
+    payment: Omit<DebtorPayment, 'id'>
+  ) => ActionResult & { payment?: DebtorPayment };
+  deleteDebtorPayment: (debtorId: string, paymentId: string) => ActionResult;
+  deleteDebtor: (id: string) => ActionResult;
+  importCreditSalesToDebtors: () => ActionResult & { count?: number };
+
+  // Activity Kanban
+  addKanbanTask: (
+    input: Omit<KanbanTask, 'id' | 'order' | 'createdAt' | 'updatedAt'>
+  ) => ActionResult & { task?: KanbanTask };
+  updateKanbanTask: (
+    id: string,
+    updates: Partial<Omit<KanbanTask, 'id' | 'createdAt' | 'updatedAt'>>
+  ) => ActionResult;
+  moveKanbanTask: (id: string, targetStatus: KanbanStatus, targetOrder?: number) => ActionResult;
+  deleteKanbanTask: (id: string) => ActionResult;
 
   // Settings & Backup
   themeMode: 'light' | 'dark';
@@ -4697,6 +4739,582 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     [persist, showToast]
   );
 
+  // ---------- Year Planner ----------
+  const addYearPlan = useCallback(
+    (
+      input: Omit<YearPlanItem, 'id' | 'createdAt' | 'updatedAt'>
+    ): ActionResult & { item?: YearPlanItem } => {
+      const title = input.title.trim();
+      if (!title) {
+        return { ok: false, error: 'Activity title is required.' };
+      }
+      const year = Math.round(Number(input.year));
+      const month = Math.min(12, Math.max(1, Math.round(Number(input.month))));
+      if (!Number.isFinite(year) || year < 2000 || year > 2100) {
+        return { ok: false, error: 'Please select a valid year.' };
+      }
+      const nowIso = new Date().toISOString();
+      const id = generateId('yp');
+      const progressPct = Math.min(100, Math.max(0, Math.round(Number(input.progressPct) || 0)));
+      const item: YearPlanItem = {
+        id,
+        title,
+        description: input.description?.trim() || undefined,
+        year,
+        month,
+        startDate: input.startDate || `${year}-${String(month).padStart(2, '0')}-01`,
+        endDate: input.endDate || `${year}-${String(month).padStart(2, '0')}-28`,
+        category: input.category,
+        priority: input.priority,
+        status: progressPct >= 100 ? 'completed' : input.status,
+        owner: input.owner?.trim() || undefined,
+        targetBudget:
+          input.targetBudget !== undefined && Number(input.targetBudget) >= 0
+            ? Number(input.targetBudget)
+            : 0,
+        progressPct: input.status === 'completed' ? 100 : progressPct,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const current = latestDataRef.current;
+      const currentPlans = Array.isArray(current.yearPlans) ? current.yearPlans : [];
+      const nextData: BusinessData = {
+        ...current,
+        yearPlans: [item, ...currentPlans],
+      };
+      if (!persist(nextData, [{ kind: 'upsert', collection: 'yearPlans', id, timestamp: Date.now() }])) {
+        return { ok: false, error: 'Failed to save planned activity.' };
+      }
+      showToast(`Added "${item.title}" to ${year} Planner`);
+      return { ok: true, item };
+    },
+    [persist, showToast]
+  );
+
+  const updateYearPlan = useCallback(
+    (
+      id: string,
+      updates: Partial<Omit<YearPlanItem, 'id' | 'createdAt' | 'updatedAt'>>
+    ): ActionResult => {
+      const current = latestDataRef.current;
+      const currentPlans = Array.isArray(current.yearPlans) ? current.yearPlans : [];
+      const existing = currentPlans.find((p) => p.id === id);
+      if (!existing) return { ok: false, error: 'Planned activity not found.' };
+      const nextTitle = updates.title !== undefined ? updates.title.trim() : existing.title;
+      if (!nextTitle) return { ok: false, error: 'Activity title cannot be empty.' };
+      const rawStatus = updates.status ?? existing.status;
+      const rawProgress =
+        updates.progressPct !== undefined
+          ? Math.min(100, Math.max(0, Math.round(Number(updates.progressPct) || 0)))
+          : existing.progressPct;
+      const resolvedProgress = rawStatus === 'completed' ? 100 : rawProgress;
+      const resolvedStatus =
+        updates.status === undefined && rawProgress >= 100 ? 'completed' : rawStatus;
+
+      const updated: YearPlanItem = {
+        ...existing,
+        ...updates,
+        title: nextTitle,
+        description:
+          updates.description !== undefined
+            ? updates.description.trim() || undefined
+            : existing.description,
+        owner: updates.owner !== undefined ? updates.owner.trim() || undefined : existing.owner,
+        month:
+          updates.month !== undefined
+            ? Math.min(12, Math.max(1, Math.round(Number(updates.month))))
+            : existing.month,
+        year:
+          updates.year !== undefined ? Math.round(Number(updates.year)) : existing.year,
+        targetBudget:
+          updates.targetBudget !== undefined
+            ? Math.max(0, Number(updates.targetBudget) || 0)
+            : existing.targetBudget,
+        status: resolvedStatus,
+        progressPct: resolvedProgress,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextData: BusinessData = {
+        ...current,
+        yearPlans: currentPlans.map((p) => (p.id === id ? updated : p)),
+      };
+      if (!persist(nextData, [{ kind: 'upsert', collection: 'yearPlans', id, timestamp: Date.now() }])) {
+        return { ok: false, error: 'Failed to update planned activity.' };
+      }
+      showToast(`Updated "${updated.title}"`);
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const deleteYearPlan = useCallback(
+    (id: string): ActionResult => {
+      const current = latestDataRef.current;
+      const currentPlans = Array.isArray(current.yearPlans) ? current.yearPlans : [];
+      const existing = currentPlans.find((p) => p.id === id);
+      if (!existing) return { ok: false, error: 'Planned activity not found.' };
+      const nextData: BusinessData = {
+        ...current,
+        yearPlans: currentPlans.filter((p) => p.id !== id),
+      };
+      if (!persist(nextData, [{ kind: 'delete', collection: 'yearPlans', id, timestamp: Date.now() }])) {
+        return { ok: false, error: 'Failed to delete planned activity.' };
+      }
+      showToast(`Removed "${existing.title}" from Year Planner`, 'neutral');
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  // ---------- Debtors Management ----------
+  const resolveDebtorStatus = (
+    totalAmount: number,
+    amountPaid: number,
+    dueDate: string
+  ): DebtorRecord['status'] => {
+    const balance = Math.max(0, totalAmount - amountPaid);
+    if (balance <= 0.001) return 'paid';
+    const todayIso = new Date().toISOString().slice(0, 10);
+    if (dueDate && dueDate.slice(0, 10) < todayIso) return 'overdue';
+    if (amountPaid > 0) return 'partial';
+    return 'unpaid';
+  };
+
+  const addDebtor = useCallback(
+    (
+      input: Omit<DebtorRecord, 'id' | 'payments' | 'status' | 'createdAt' | 'updatedAt'>
+    ): ActionResult & { debtor?: DebtorRecord } => {
+      const customerName = input.customerName.trim();
+      if (!customerName) return { ok: false, error: 'Customer name is required.' };
+      const totalAmount = Number(input.totalAmount);
+      if (!Number.isFinite(totalAmount) || totalAmount <= 0) {
+        return { ok: false, error: 'Total debt amount must be greater than zero.' };
+      }
+      const initialPaid = Math.min(totalAmount, Math.max(0, Number(input.amountPaid) || 0));
+      const nowIso = new Date().toISOString();
+      const todayIso = nowIso.slice(0, 10);
+      const id = generateId('dbt');
+      const issueDate = input.issueDate || todayIso;
+      const dueDate = input.dueDate || todayIso;
+      const payments: DebtorPayment[] =
+        initialPaid > 0
+          ? [
+              {
+                id: generateId('dpay'),
+                amount: initialPaid,
+                date: issueDate,
+                paymentMethod: 'Cash',
+                notes: 'Initial deposit / payment',
+              },
+            ]
+          : [];
+      const debtor: DebtorRecord = {
+        id,
+        customerName,
+        phone: input.phone?.trim() || undefined,
+        email: input.email?.trim() || undefined,
+        address: input.address?.trim() || undefined,
+        invoiceRef: input.invoiceRef?.trim() || undefined,
+        description: input.description.trim() || 'Credit balance',
+        totalAmount,
+        amountPaid: initialPaid,
+        issueDate,
+        dueDate,
+        status: resolveDebtorStatus(totalAmount, initialPaid, dueDate),
+        linkedSaleId: input.linkedSaleId,
+        payments,
+        notes: input.notes?.trim() || undefined,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const current = latestDataRef.current;
+      const currentDebtors = Array.isArray(current.debtors) ? current.debtors : [];
+      const nextData: BusinessData = {
+        ...current,
+        debtors: [debtor, ...currentDebtors],
+      };
+      if (!persist(nextData, [{ kind: 'upsert', collection: 'debtors', id, timestamp: Date.now() }])) {
+        return { ok: false, error: 'Failed to save debtor record.' };
+      }
+      showToast(`Added debtor ${debtor.customerName}`);
+      return { ok: true, debtor };
+    },
+    [persist, showToast]
+  );
+
+  const updateDebtor = useCallback(
+    (
+      id: string,
+      updates: Partial<Omit<DebtorRecord, 'id' | 'payments' | 'createdAt' | 'updatedAt'>>
+    ): ActionResult => {
+      const current = latestDataRef.current;
+      const currentDebtors = Array.isArray(current.debtors) ? current.debtors : [];
+      const existing = currentDebtors.find((d) => d.id === id);
+      if (!existing) return { ok: false, error: 'Debtor record not found.' };
+      const nextName =
+        updates.customerName !== undefined ? updates.customerName.trim() : existing.customerName;
+      if (!nextName) return { ok: false, error: 'Customer name cannot be empty.' };
+      const nextTotal =
+        updates.totalAmount !== undefined ? Number(updates.totalAmount) : existing.totalAmount;
+      if (!Number.isFinite(nextTotal) || nextTotal <= 0) {
+        return { ok: false, error: 'Total amount must be greater than zero.' };
+      }
+      const nextPaid = Math.min(
+        nextTotal,
+        Math.max(
+          0,
+          updates.amountPaid !== undefined ? Number(updates.amountPaid) : existing.amountPaid
+        )
+      );
+      const nextDueDate = updates.dueDate ?? existing.dueDate;
+      const updated: DebtorRecord = {
+        ...existing,
+        ...updates,
+        customerName: nextName,
+        phone: updates.phone !== undefined ? updates.phone.trim() || undefined : existing.phone,
+        email: updates.email !== undefined ? updates.email.trim() || undefined : existing.email,
+        address:
+          updates.address !== undefined ? updates.address.trim() || undefined : existing.address,
+        invoiceRef:
+          updates.invoiceRef !== undefined
+            ? updates.invoiceRef.trim() || undefined
+            : existing.invoiceRef,
+        description:
+          updates.description !== undefined
+            ? updates.description.trim() || existing.description
+            : existing.description,
+        notes: updates.notes !== undefined ? updates.notes.trim() || undefined : existing.notes,
+        totalAmount: nextTotal,
+        amountPaid: nextPaid,
+        dueDate: nextDueDate,
+        status: resolveDebtorStatus(nextTotal, nextPaid, nextDueDate),
+        updatedAt: new Date().toISOString(),
+      };
+      const nextData: BusinessData = {
+        ...current,
+        debtors: currentDebtors.map((d) => (d.id === id ? updated : d)),
+      };
+      if (!persist(nextData, [{ kind: 'upsert', collection: 'debtors', id, timestamp: Date.now() }])) {
+        return { ok: false, error: 'Failed to update debtor record.' };
+      }
+      showToast(`Updated debtor ${updated.customerName}`);
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const recordDebtorPayment = useCallback(
+    (
+      debtorId: string,
+      paymentInput: Omit<DebtorPayment, 'id'>
+    ): ActionResult & { payment?: DebtorPayment } => {
+      const current = latestDataRef.current;
+      const currentDebtors = Array.isArray(current.debtors) ? current.debtors : [];
+      const existing = currentDebtors.find((d) => d.id === debtorId);
+      if (!existing) return { ok: false, error: 'Debtor record not found.' };
+      const amount = Number(paymentInput.amount);
+      if (!Number.isFinite(amount) || amount <= 0) {
+        return { ok: false, error: 'Payment amount must be greater than zero.' };
+      }
+      const remaining = Math.max(0, existing.totalAmount - existing.amountPaid);
+      if (amount > remaining + 0.01) {
+        return { ok: false, error: 'Payment amount exceeds remaining balance.' };
+      }
+      const payment: DebtorPayment = {
+        id: generateId('dpay'),
+        amount: Math.min(amount, remaining),
+        date: paymentInput.date || new Date().toISOString().slice(0, 10),
+        paymentMethod: paymentInput.paymentMethod,
+        reference: paymentInput.reference?.trim() || undefined,
+        notes: paymentInput.notes?.trim() || undefined,
+      };
+      const nextPayments = [payment, ...(existing.payments || [])];
+      const nextPaid = Math.min(
+        existing.totalAmount,
+        existing.amountPaid + payment.amount
+      );
+      const updated: DebtorRecord = {
+        ...existing,
+        amountPaid: nextPaid,
+        status: resolveDebtorStatus(existing.totalAmount, nextPaid, existing.dueDate),
+        payments: nextPayments,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextData: BusinessData = {
+        ...current,
+        debtors: currentDebtors.map((d) => (d.id === debtorId ? updated : d)),
+      };
+      if (
+        !persist(nextData, [
+          { kind: 'upsert', collection: 'debtors', id: debtorId, timestamp: Date.now() },
+        ])
+      ) {
+        return { ok: false, error: 'Failed to record debtor payment.' };
+      }
+      showToast(
+        updated.status === 'paid'
+          ? `${existing.customerName} fully settled balance`
+          : `Recorded payment from ${existing.customerName}`
+      );
+      return { ok: true, payment };
+    },
+    [persist, showToast]
+  );
+
+  const deleteDebtorPayment = useCallback(
+    (debtorId: string, paymentId: string): ActionResult => {
+      const current = latestDataRef.current;
+      const currentDebtors = Array.isArray(current.debtors) ? current.debtors : [];
+      const existing = currentDebtors.find((d) => d.id === debtorId);
+      if (!existing) return { ok: false, error: 'Debtor record not found.' };
+      const nextPayments = (existing.payments || []).filter((p) => p.id !== paymentId);
+      if (nextPayments.length === (existing.payments || []).length) {
+        return { ok: false, error: 'Payment not found.' };
+      }
+      const nextPaid = Math.min(
+        existing.totalAmount,
+        nextPayments.reduce((sum, p) => sum + Number(p.amount || 0), 0)
+      );
+      const updated: DebtorRecord = {
+        ...existing,
+        amountPaid: nextPaid,
+        status: resolveDebtorStatus(existing.totalAmount, nextPaid, existing.dueDate),
+        payments: nextPayments,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextData: BusinessData = {
+        ...current,
+        debtors: currentDebtors.map((d) => (d.id === debtorId ? updated : d)),
+      };
+      if (
+        !persist(nextData, [
+          { kind: 'upsert', collection: 'debtors', id: debtorId, timestamp: Date.now() },
+        ])
+      ) {
+        return { ok: false, error: 'Failed to remove payment entry.' };
+      }
+      showToast('Payment entry removed', 'neutral');
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const deleteDebtor = useCallback(
+    (id: string): ActionResult => {
+      const current = latestDataRef.current;
+      const currentDebtors = Array.isArray(current.debtors) ? current.debtors : [];
+      const existing = currentDebtors.find((d) => d.id === id);
+      if (!existing) return { ok: false, error: 'Debtor record not found.' };
+      const nextData: BusinessData = {
+        ...current,
+        debtors: currentDebtors.filter((d) => d.id !== id),
+      };
+      if (!persist(nextData, [{ kind: 'delete', collection: 'debtors', id, timestamp: Date.now() }])) {
+        return { ok: false, error: 'Failed to delete debtor record.' };
+      }
+      showToast(`Deleted debtor ${existing.customerName}`, 'neutral');
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
+  const importCreditSalesToDebtors = useCallback((): ActionResult & { count?: number } => {
+    const current = latestDataRef.current;
+    const currentDebtors = Array.isArray(current.debtors) ? current.debtors : [];
+    const linkedSaleIds = new Set(
+      currentDebtors.map((d) => d.linkedSaleId).filter((v): v is string => Boolean(v))
+    );
+    const creditSales = current.sales.filter(
+      (s) => s.paymentMethod === 'Credit' && !linkedSaleIds.has(s.id)
+    );
+    if (creditSales.length === 0) {
+      return { ok: true, count: 0 };
+    }
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    const newDebtors: DebtorRecord[] = [];
+    const ops: PendingMutationOp[] = [];
+    for (const sale of creditSales) {
+      const issueDate = (sale.dateTime || nowIso).slice(0, 10);
+      const due = new Date(`${issueDate}T12:00:00Z`);
+      due.setDate(due.getDate() + 30);
+      const dueDate = Number.isNaN(due.getTime()) ? issueDate : due.toISOString().slice(0, 10);
+      const id = generateId('dbt');
+      newDebtors.push({
+        id,
+        customerName: sale.customerName?.trim() || 'Credit Customer',
+        invoiceRef: sale.id.toUpperCase().slice(0, 12),
+        description: `Credit Sale: ${sale.productName} (×${sale.quantity})`,
+        totalAmount: Number(sale.totalSales) || 0,
+        amountPaid: 0,
+        issueDate,
+        dueDate,
+        status: resolveDebtorStatus(Number(sale.totalSales) || 0, 0, dueDate),
+        linkedSaleId: sale.id,
+        payments: [],
+        notes: sale.notes,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      ops.push({ kind: 'upsert', collection: 'debtors', id, timestamp: now });
+    }
+    const nextData: BusinessData = {
+      ...current,
+      debtors: [...newDebtors, ...currentDebtors],
+    };
+    if (!persist(nextData, ops)) {
+      return { ok: false, error: 'Failed to import credit sales.' };
+    }
+    showToast(`Imported ${newDebtors.length} credit sale${newDebtors.length === 1 ? '' : 's'} to Debtors`);
+    return { ok: true, count: newDebtors.length };
+  }, [persist, showToast]);
+
+  // ---------- Activity Kanban ----------
+  const addKanbanTask = useCallback(
+    (
+      input: Omit<KanbanTask, 'id' | 'order' | 'createdAt' | 'updatedAt'>
+    ): ActionResult & { task?: KanbanTask } => {
+      const title = input.title.trim();
+      if (!title) return { ok: false, error: 'Task title is required.' };
+      const current = latestDataRef.current;
+      const currentTasks = Array.isArray(current.kanbanTasks) ? current.kanbanTasks : [];
+      const sameCol = currentTasks.filter((t) => t.status === input.status);
+      const maxOrder = sameCol.reduce((m, t) => Math.max(m, t.order ?? 0), -1);
+      const nowIso = new Date().toISOString();
+      const id = generateId('kt');
+      const task: KanbanTask = {
+        id,
+        title,
+        description: input.description?.trim() || undefined,
+        status: input.status,
+        priority: input.priority,
+        period: input.period?.trim() || nowIso.slice(0, 7),
+        assignee: input.assignee?.trim() || undefined,
+        category: input.category?.trim() || undefined,
+        startDate: input.startDate || undefined,
+        dueDate: input.dueDate || undefined,
+        order: maxOrder + 1,
+        checklist: Array.isArray(input.checklist) ? input.checklist : [],
+        yearPlanId: input.yearPlanId,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const nextData: BusinessData = {
+        ...current,
+        kanbanTasks: [...currentTasks, task],
+      };
+      if (!persist(nextData, [{ kind: 'upsert', collection: 'kanbanTasks', id, timestamp: Date.now() }])) {
+        return { ok: false, error: 'Failed to create activity card.' };
+      }
+      showToast(`Added "${task.title}" to Kanban`);
+      return { ok: true, task };
+    },
+    [persist, showToast]
+  );
+
+  const updateKanbanTask = useCallback(
+    (
+      id: string,
+      updates: Partial<Omit<KanbanTask, 'id' | 'createdAt' | 'updatedAt'>>
+    ): ActionResult => {
+      const current = latestDataRef.current;
+      const currentTasks = Array.isArray(current.kanbanTasks) ? current.kanbanTasks : [];
+      const existing = currentTasks.find((t) => t.id === id);
+      if (!existing) return { ok: false, error: 'Activity card not found.' };
+      const nextTitle = updates.title !== undefined ? updates.title.trim() : existing.title;
+      if (!nextTitle) return { ok: false, error: 'Task title cannot be empty.' };
+      const updated: KanbanTask = {
+        ...existing,
+        ...updates,
+        title: nextTitle,
+        description:
+          updates.description !== undefined
+            ? updates.description.trim() || undefined
+            : existing.description,
+        assignee:
+          updates.assignee !== undefined
+            ? updates.assignee.trim() || undefined
+            : existing.assignee,
+        category:
+          updates.category !== undefined
+            ? updates.category.trim() || undefined
+            : existing.category,
+        updatedAt: new Date().toISOString(),
+      };
+      const nextData: BusinessData = {
+        ...current,
+        kanbanTasks: currentTasks.map((t) => (t.id === id ? updated : t)),
+      };
+      if (!persist(nextData, [{ kind: 'upsert', collection: 'kanbanTasks', id, timestamp: Date.now() }])) {
+        return { ok: false, error: 'Failed to update activity card.' };
+      }
+      return { ok: true };
+    },
+    [persist]
+  );
+
+  const moveKanbanTask = useCallback(
+    (id: string, targetStatus: KanbanStatus, targetOrder?: number): ActionResult => {
+      const current = latestDataRef.current;
+      const currentTasks = Array.isArray(current.kanbanTasks) ? current.kanbanTasks : [];
+      const existing = currentTasks.find((t) => t.id === id);
+      if (!existing) return { ok: false, error: 'Activity card not found.' };
+      const destItems = currentTasks
+        .filter((t) => t.status === targetStatus && t.id !== id)
+        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+      const insertAt =
+        targetOrder !== undefined
+          ? Math.max(0, Math.min(destItems.length, targetOrder))
+          : destItems.length;
+      const now = Date.now();
+      const nowIso = new Date(now).toISOString();
+      const moved: KanbanTask = {
+        ...existing,
+        status: targetStatus,
+        order: insertAt,
+        updatedAt: nowIso,
+      };
+      destItems.splice(insertAt, 0, moved);
+      const reindexedMap = new Map<string, KanbanTask>();
+      const ops: PendingMutationOp[] = [];
+      destItems.forEach((item, idx) => {
+        if (item.id === id || item.order !== idx) {
+          reindexedMap.set(item.id, { ...item, order: idx, updatedAt: item.id === id ? nowIso : item.updatedAt });
+          ops.push({ kind: 'upsert', collection: 'kanbanTasks', id: item.id, timestamp: now });
+        }
+      });
+      const nextTasks = currentTasks.map((t) => reindexedMap.get(t.id) || t);
+      const nextData: BusinessData = {
+        ...current,
+        kanbanTasks: nextTasks,
+      };
+      if (!persist(nextData, ops)) {
+        return { ok: false, error: 'Failed to move activity card.' };
+      }
+      return { ok: true };
+    },
+    [persist]
+  );
+
+  const deleteKanbanTask = useCallback(
+    (id: string): ActionResult => {
+      const current = latestDataRef.current;
+      const currentTasks = Array.isArray(current.kanbanTasks) ? current.kanbanTasks : [];
+      const existing = currentTasks.find((t) => t.id === id);
+      if (!existing) return { ok: false, error: 'Activity card not found.' };
+      const nextData: BusinessData = {
+        ...current,
+        kanbanTasks: currentTasks.filter((t) => t.id !== id),
+      };
+      if (!persist(nextData, [{ kind: 'delete', collection: 'kanbanTasks', id, timestamp: Date.now() }])) {
+        return { ok: false, error: 'Failed to delete activity card.' };
+      }
+      showToast(`Deleted "${existing.title}"`, 'neutral');
+      return { ok: true };
+    },
+    [persist, showToast]
+  );
+
   const updateSettings = useCallback(
     (updates: Partial<BusinessSettings>): ActionResult => {
       const current = latestDataRef.current;
@@ -4823,6 +5441,9 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         | 'employees'
         | 'salaryPayments'
         | 'taxRecords'
+        | 'yearPlans'
+        | 'debtors'
+        | 'kanbanTasks'
       > = [
         'products',
         'sales',
@@ -4832,6 +5453,9 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         'employees',
         'salaryPayments',
         'taxRecords',
+        'yearPlans',
+        'debtors',
+        'kanbanTasks',
       ];
       for (const col of collections) {
         const list = backupData[col];
@@ -4985,6 +5609,19 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         updateTaxRecord,
         markTaxPaid,
         deleteTaxRecord,
+        addYearPlan,
+        updateYearPlan,
+        deleteYearPlan,
+        addDebtor,
+        updateDebtor,
+        recordDebtorPayment,
+        deleteDebtorPayment,
+        deleteDebtor,
+        importCreditSalesToDebtors,
+        addKanbanTask,
+        updateKanbanTask,
+        moveKanbanTask,
+        deleteKanbanTask,
         themeMode,
         toggleTheme,
         syncNow,

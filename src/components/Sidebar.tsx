@@ -3,8 +3,10 @@ import {
   ArrowLeftRight,
   BarChart3,
   BookOpen,
+  CalendarDays,
   CreditCard,
   FileSpreadsheet,
+  Kanban,
   Landmark,
   LayoutDashboard,
   Lock,
@@ -18,6 +20,7 @@ import {
   Sun,
   TrendingUp,
   Users,
+  Wallet,
 } from 'lucide-react';
 import { NavSection } from '../types/business';
 import { useBusiness } from '../context/BusinessContext';
@@ -36,6 +39,9 @@ export const NAV_ITEMS: { id: NavSection; label: string; icon: React.FC<{ classN
   { id: 'reports', label: 'Reports', icon: BarChart3 },
   { id: 'income-statement', label: 'Income Statement', icon: FileSpreadsheet },
   { id: 'balance-sheet', label: 'Balance Sheet', icon: BookOpen },
+  { id: 'debtors', label: 'Debtors', icon: Wallet },
+  { id: 'year-planner', label: 'Year Planner', icon: CalendarDays },
+  { id: 'kanban', label: 'Activity Kanban', icon: Kanban },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 

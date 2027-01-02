@@ -11,6 +11,9 @@ export type NavSection =
   | 'reports'
   | 'income-statement'
   | 'balance-sheet'
+  | 'year-planner'
+  | 'debtors'
+  | 'kanban'
   | 'settings';
 
 export type PaymentMethod = 'Cash' | 'Mobile Money' | 'Bank' | 'Credit';
@@ -186,6 +189,97 @@ export interface BusinessSettings {
   taxSettings?: TaxSettings;
 }
 
+export type YearPlanCategory =
+  | 'Strategy'
+  | 'Sales'
+  | 'Inventory'
+  | 'Finance'
+  | 'HR'
+  | 'Tax'
+  | 'Marketing'
+  | 'Operations';
+
+export type YearPlanPriority = 'Low' | 'Medium' | 'High' | 'Critical';
+
+export type YearPlanStatus = 'planned' | 'in-progress' | 'completed' | 'deferred';
+
+export interface YearPlanItem {
+  id: string;
+  title: string;
+  description?: string;
+  year: number;
+  month: number; // 1-12
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  category: YearPlanCategory;
+  priority: YearPlanPriority;
+  status: YearPlanStatus;
+  owner?: string;
+  targetBudget?: number;
+  progressPct: number; // 0-100
+  createdAt: string; // ISO string
+  updatedAt: string; // ISO string
+}
+
+export type DebtorStatus = 'unpaid' | 'partial' | 'paid' | 'overdue';
+
+export interface DebtorPayment {
+  id: string;
+  amount: number;
+  date: string; // YYYY-MM-DD
+  paymentMethod: Exclude<PaymentMethod, 'Credit'>;
+  reference?: string;
+  notes?: string;
+}
+
+export interface DebtorRecord {
+  id: string;
+  customerName: string;
+  phone?: string;
+  email?: string;
+  address?: string;
+  invoiceRef?: string;
+  description: string;
+  totalAmount: number;
+  amountPaid: number;
+  issueDate: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  status: DebtorStatus;
+  linkedSaleId?: string;
+  payments: DebtorPayment[];
+  notes?: string;
+  createdAt: string; // ISO string
+  updatedAt: string; // ISO string
+}
+
+export type KanbanStatus = 'backlog' | 'todo' | 'in-progress' | 'review' | 'done';
+
+export type KanbanPriority = 'Low' | 'Medium' | 'High' | 'Urgent';
+
+export interface KanbanChecklistItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface KanbanTask {
+  id: string;
+  title: string;
+  description?: string;
+  status: KanbanStatus;
+  priority: KanbanPriority;
+  period: string; // e.g. '2027-01' or '2027-Q1'
+  assignee?: string;
+  category?: string;
+  startDate?: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD
+  order: number;
+  checklist?: KanbanChecklistItem[];
+  yearPlanId?: string;
+  createdAt: string; // ISO string
+  updatedAt: string; // ISO string
+}
+
 export interface BusinessData {
   products: Product[];
   sales: Sale[];
@@ -195,6 +289,9 @@ export interface BusinessData {
   employees?: Employee[];
   salaryPayments?: SalaryPayment[];
   taxRecords?: TaxRecord[];
+  yearPlans?: YearPlanItem[];
+  debtors?: DebtorRecord[];
+  kanbanTasks?: KanbanTask[];
   settings: BusinessSettings;
 }
 
