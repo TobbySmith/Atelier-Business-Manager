@@ -6,7 +6,6 @@ import {
   CalendarDays,
   CreditCard,
   FileSpreadsheet,
-  Kanban,
   Landmark,
   LayoutDashboard,
   Lock,
@@ -41,7 +40,6 @@ export const NAV_ITEMS: { id: NavSection; label: string; icon: React.FC<{ classN
   { id: 'balance-sheet', label: 'Balance Sheet', icon: BookOpen },
   { id: 'debtors', label: 'Debtors', icon: Wallet },
   { id: 'year-planner', label: 'Year Planner', icon: CalendarDays },
-  { id: 'kanban', label: 'Activity Kanban', icon: Kanban },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
 

@@ -13,7 +13,6 @@ export type NavSection =
   | 'balance-sheet'
   | 'year-planner'
   | 'debtors'
-  | 'kanban'
   | 'settings';
 
 export type PaymentMethod = 'Cash' | 'Mobile Money' | 'Bank' | 'Credit';
@@ -252,34 +251,6 @@ export interface DebtorRecord {
   updatedAt: string; // ISO string
 }
 
-export type KanbanStatus = 'backlog' | 'todo' | 'in-progress' | 'review' | 'done';
-
-export type KanbanPriority = 'Low' | 'Medium' | 'High' | 'Urgent';
-
-export interface KanbanChecklistItem {
-  id: string;
-  text: string;
-  done: boolean;
-}
-
-export interface KanbanTask {
-  id: string;
-  title: string;
-  description?: string;
-  status: KanbanStatus;
-  priority: KanbanPriority;
-  period: string; // e.g. '2027-01' or '2027-Q1'
-  assignee?: string;
-  category?: string;
-  startDate?: string; // YYYY-MM-DD
-  dueDate?: string; // YYYY-MM-DD
-  order: number;
-  checklist?: KanbanChecklistItem[];
-  yearPlanId?: string;
-  createdAt: string; // ISO string
-  updatedAt: string; // ISO string
-}
-
 export interface BusinessData {
   products: Product[];
   sales: Sale[];
@@ -291,7 +262,6 @@ export interface BusinessData {
   taxRecords?: TaxRecord[];
   yearPlans?: YearPlanItem[];
   debtors?: DebtorRecord[];
-  kanbanTasks?: KanbanTask[];
   settings: BusinessSettings;
 }
 

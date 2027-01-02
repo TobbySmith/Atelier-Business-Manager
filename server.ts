@@ -123,7 +123,6 @@ function createEmptyData(): BusinessData {
     taxRecords: [],
     yearPlans: [],
     debtors: [],
-    kanbanTasks: [],
     settings: { ...DEFAULT_SETTINGS, taxSettings: { ...DEFAULT_TAX_SETTINGS } },
   };
 }
@@ -730,7 +729,6 @@ const VALID_SYNC_COLLECTIONS = new Set<SyncCollection>([
   'taxRecords',
   'yearPlans',
   'debtors',
-  'kanbanTasks',
 ]);
 
 function createEmptyDataForCompany(companyId: string, fallbackName?: string, currency = 'RWF'): BusinessData {
@@ -748,7 +746,6 @@ function createEmptyDataForCompany(companyId: string, fallbackName?: string, cur
     taxRecords: [],
     yearPlans: [],
     debtors: [],
-    kanbanTasks: [],
     settings: {
       ...DEFAULT_SETTINGS,
       businessName: (fallbackName || 'My Company').trim() || 'My Company',
@@ -804,7 +801,6 @@ function computeStateHash(data: BusinessData): string {
     taxRecords: data.taxRecords || [],
     yearPlans: data.yearPlans || [],
     debtors: data.debtors || [],
-    kanbanTasks: data.kanbanTasks || [],
     settings: data.settings,
   });
   return crypto.createHash('sha256').update(canonical).digest('hex').slice(0, 24);
@@ -1273,7 +1269,6 @@ async function loadAuthoritativeData(
         taxRecords,
         yearPlans: Array.isArray(localMirror.yearPlans) ? localMirror.yearPlans : [],
         debtors: Array.isArray(localMirror.debtors) ? localMirror.debtors : [],
-        kanbanTasks: Array.isArray(localMirror.kanbanTasks) ? localMirror.kanbanTasks : [],
         settings,
       };
       writeLocalFileJson(files.dataFile, hydrated);
@@ -1300,7 +1295,6 @@ async function loadAuthoritativeData(
     taxRecords: Array.isArray(fallback.taxRecords) ? fallback.taxRecords : [],
     yearPlans: Array.isArray(fallback.yearPlans) ? fallback.yearPlans : [],
     debtors: Array.isArray(fallback.debtors) ? fallback.debtors : [],
-    kanbanTasks: Array.isArray(fallback.kanbanTasks) ? fallback.kanbanTasks : [],
   };
 }
 
@@ -1671,7 +1665,6 @@ function validateBusinessData(body: unknown): BusinessData | null {
     taxRecords: Array.isArray(candidate.taxRecords) ? candidate.taxRecords : [],
     yearPlans: Array.isArray(candidate.yearPlans) ? candidate.yearPlans : [],
     debtors: Array.isArray(candidate.debtors) ? candidate.debtors : [],
-    kanbanTasks: Array.isArray(candidate.kanbanTasks) ? candidate.kanbanTasks : [],
     settings: {
       businessName:
         String(candidate.settings.businessName || DEFAULT_SETTINGS.businessName) ===

@@ -6,8 +6,6 @@ import {
   DebtorRecord,
   Employee,
   Expense,
-  KanbanStatus,
-  KanbanTask,
   NavSection,
   Product,
   Purchase,
@@ -416,17 +414,6 @@ interface BusinessContextValue {
   deleteDebtorPayment: (debtorId: string, paymentId: string) => ActionResult;
   deleteDebtor: (id: string) => ActionResult;
   importCreditSalesToDebtors: () => ActionResult & { count?: number };
-
-  // Activity Kanban
-  addKanbanTask: (
-    input: Omit<KanbanTask, 'id' | 'order' | 'createdAt' | 'updatedAt'>
-  ) => ActionResult & { task?: KanbanTask };
-  updateKanbanTask: (
-    id: string,
-    updates: Partial<Omit<KanbanTask, 'id' | 'createdAt' | 'updatedAt'>>
-  ) => ActionResult;
-  moveKanbanTask: (id: string, targetStatus: KanbanStatus, targetOrder?: number) => ActionResult;
-  deleteKanbanTask: (id: string) => ActionResult;
 
   // Settings & Backup
   themeMode: 'light' | 'dark';
@@ -5169,152 +5156,6 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return { ok: true, count: newDebtors.length };
   }, [persist, showToast]);
 
-  // ---------- Activity Kanban ----------
-  const addKanbanTask = useCallback(
-    (
-      input: Omit<KanbanTask, 'id' | 'order' | 'createdAt' | 'updatedAt'>
-    ): ActionResult & { task?: KanbanTask } => {
-      const title = input.title.trim();
-      if (!title) return { ok: false, error: 'Task title is required.' };
-      const current = latestDataRef.current;
-      const currentTasks = Array.isArray(current.kanbanTasks) ? current.kanbanTasks : [];
-      const sameCol = currentTasks.filter((t) => t.status === input.status);
-      const maxOrder = sameCol.reduce((m, t) => Math.max(m, t.order ?? 0), -1);
-      const nowIso = new Date().toISOString();
-      const id = generateId('kt');
-      const task: KanbanTask = {
-        id,
-        title,
-        description: input.description?.trim() || undefined,
-        status: input.status,
-        priority: input.priority,
-        period: input.period?.trim() || nowIso.slice(0, 7),
-        assignee: input.assignee?.trim() || undefined,
-        category: input.category?.trim() || undefined,
-        startDate: input.startDate || undefined,
-        dueDate: input.dueDate || undefined,
-        order: maxOrder + 1,
-        checklist: Array.isArray(input.checklist) ? input.checklist : [],
-        yearPlanId: input.yearPlanId,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-      const nextData: BusinessData = {
-        ...current,
-        kanbanTasks: [...currentTasks, task],
-      };
-      if (!persist(nextData, [{ kind: 'upsert', collection: 'kanbanTasks', id, timestamp: Date.now() }])) {
-        return { ok: false, error: 'Failed to create activity card.' };
-      }
-      showToast(`Added "${task.title}" to Kanban`);
-      return { ok: true, task };
-    },
-    [persist, showToast]
-  );
-
-  const updateKanbanTask = useCallback(
-    (
-      id: string,
-      updates: Partial<Omit<KanbanTask, 'id' | 'createdAt' | 'updatedAt'>>
-    ): ActionResult => {
-      const current = latestDataRef.current;
-      const currentTasks = Array.isArray(current.kanbanTasks) ? current.kanbanTasks : [];
-      const existing = currentTasks.find((t) => t.id === id);
-      if (!existing) return { ok: false, error: 'Activity card not found.' };
-      const nextTitle = updates.title !== undefined ? updates.title.trim() : existing.title;
-      if (!nextTitle) return { ok: false, error: 'Task title cannot be empty.' };
-      const updated: KanbanTask = {
-        ...existing,
-        ...updates,
-        title: nextTitle,
-        description:
-          updates.description !== undefined
-            ? updates.description.trim() || undefined
-            : existing.description,
-        assignee:
-          updates.assignee !== undefined
-            ? updates.assignee.trim() || undefined
-            : existing.assignee,
-        category:
-          updates.category !== undefined
-            ? updates.category.trim() || undefined
-            : existing.category,
-        updatedAt: new Date().toISOString(),
-      };
-      const nextData: BusinessData = {
-        ...current,
-        kanbanTasks: currentTasks.map((t) => (t.id === id ? updated : t)),
-      };
-      if (!persist(nextData, [{ kind: 'upsert', collection: 'kanbanTasks', id, timestamp: Date.now() }])) {
-        return { ok: false, error: 'Failed to update activity card.' };
-      }
-      return { ok: true };
-    },
-    [persist]
-  );
-
-  const moveKanbanTask = useCallback(
-    (id: string, targetStatus: KanbanStatus, targetOrder?: number): ActionResult => {
-      const current = latestDataRef.current;
-      const currentTasks = Array.isArray(current.kanbanTasks) ? current.kanbanTasks : [];
-      const existing = currentTasks.find((t) => t.id === id);
-      if (!existing) return { ok: false, error: 'Activity card not found.' };
-      const destItems = currentTasks
-        .filter((t) => t.status === targetStatus && t.id !== id)
-        .sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-      const insertAt =
-        targetOrder !== undefined
-          ? Math.max(0, Math.min(destItems.length, targetOrder))
-          : destItems.length;
-      const now = Date.now();
-      const nowIso = new Date(now).toISOString();
-      const moved: KanbanTask = {
-        ...existing,
-        status: targetStatus,
-        order: insertAt,
-        updatedAt: nowIso,
-      };
-      destItems.splice(insertAt, 0, moved);
-      const reindexedMap = new Map<string, KanbanTask>();
-      const ops: PendingMutationOp[] = [];
-      destItems.forEach((item, idx) => {
-        if (item.id === id || item.order !== idx) {
-          reindexedMap.set(item.id, { ...item, order: idx, updatedAt: item.id === id ? nowIso : item.updatedAt });
-          ops.push({ kind: 'upsert', collection: 'kanbanTasks', id: item.id, timestamp: now });
-        }
-      });
-      const nextTasks = currentTasks.map((t) => reindexedMap.get(t.id) || t);
-      const nextData: BusinessData = {
-        ...current,
-        kanbanTasks: nextTasks,
-      };
-      if (!persist(nextData, ops)) {
-        return { ok: false, error: 'Failed to move activity card.' };
-      }
-      return { ok: true };
-    },
-    [persist]
-  );
-
-  const deleteKanbanTask = useCallback(
-    (id: string): ActionResult => {
-      const current = latestDataRef.current;
-      const currentTasks = Array.isArray(current.kanbanTasks) ? current.kanbanTasks : [];
-      const existing = currentTasks.find((t) => t.id === id);
-      if (!existing) return { ok: false, error: 'Activity card not found.' };
-      const nextData: BusinessData = {
-        ...current,
-        kanbanTasks: currentTasks.filter((t) => t.id !== id),
-      };
-      if (!persist(nextData, [{ kind: 'delete', collection: 'kanbanTasks', id, timestamp: Date.now() }])) {
-        return { ok: false, error: 'Failed to delete activity card.' };
-      }
-      showToast(`Deleted "${existing.title}"`, 'neutral');
-      return { ok: true };
-    },
-    [persist, showToast]
-  );
-
   const updateSettings = useCallback(
     (updates: Partial<BusinessSettings>): ActionResult => {
       const current = latestDataRef.current;
@@ -5443,7 +5284,6 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         | 'taxRecords'
         | 'yearPlans'
         | 'debtors'
-        | 'kanbanTasks'
       > = [
         'products',
         'sales',
@@ -5455,7 +5295,6 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         'taxRecords',
         'yearPlans',
         'debtors',
-        'kanbanTasks',
       ];
       for (const col of collections) {
         const list = backupData[col];
@@ -5618,10 +5457,6 @@ export const BusinessProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         deleteDebtorPayment,
         deleteDebtor,
         importCreditSalesToDebtors,
-        addKanbanTask,
-        updateKanbanTask,
-        moveKanbanTask,
-        deleteKanbanTask,
         themeMode,
         toggleTheme,
         syncNow,

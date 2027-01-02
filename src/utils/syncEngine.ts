@@ -10,8 +10,7 @@ export type SyncCollection =
   | 'salaryPayments'
   | 'taxRecords'
   | 'yearPlans'
-  | 'debtors'
-  | 'kanbanTasks';
+  | 'debtors';
 
 export type PendingMutationOp =
   | {
@@ -128,8 +127,7 @@ export function isBusinessDataEmpty(d: BusinessData): boolean {
     (d.salaryPayments?.length || 0) === 0 &&
     (d.taxRecords?.length || 0) === 0 &&
     (d.yearPlans?.length || 0) === 0 &&
-    (d.debtors?.length || 0) === 0 &&
-    (d.kanbanTasks?.length || 0) === 0
+    (d.debtors?.length || 0) === 0
   );
 }
 
@@ -206,7 +204,6 @@ export function hasLocalAdditionsAbsentFromServer(
     'taxRecords',
     'yearPlans',
     'debtors',
-    'kanbanTasks',
   ];
   for (const col of collections) {
     const serverArr = Array.isArray(serverData[col]) ? (serverData[col] as Array<{ id: string }>) : [];
@@ -302,11 +299,6 @@ export function mergeBusinessData(
       incomingData.debtors || [],
       'debtors'
     ),
-    kanbanTasks: mergePreferIncoming(
-      baseData.kanbanTasks || [],
-      incomingData.kanbanTasks || [],
-      'kanbanTasks'
-    ),
     settings: mergeSettingsPreserveCustom(incomingData.settings, baseData.settings),
   };
 }
@@ -364,12 +356,6 @@ export function reconcileBusinessData(
       tombstones,
       'debtors'
     );
-    const kanbanTasks = mergeAdditionsById(
-      serverData.kanbanTasks || [],
-      localData.kanbanTasks || [],
-      tombstones,
-      'kanbanTasks'
-    );
     return {
       products: products.items,
       sales: sales.items,
@@ -381,7 +367,6 @@ export function reconcileBusinessData(
       taxRecords: taxRecords.items,
       yearPlans: yearPlans.items,
       debtors: debtors.items,
-      kanbanTasks: kanbanTasks.items,
       settings: mergeSettingsPreserveCustom(serverData.settings, localData.settings),
     };
   }
@@ -399,7 +384,6 @@ export function reconcileBusinessData(
       taxRecords: [...(localData.taxRecords || [])],
       yearPlans: [...(localData.yearPlans || [])],
       debtors: [...(localData.debtors || [])],
-      kanbanTasks: [...(localData.kanbanTasks || [])],
       settings: { ...localData.settings },
     };
   }
@@ -445,12 +429,6 @@ export function reconcileBusinessData(
       localData.debtors || [],
       tombstones,
       'debtors'
-    ).items,
-    kanbanTasks: mergeAdditionsById(
-      serverData.kanbanTasks || [],
-      localData.kanbanTasks || [],
-      tombstones,
-      'kanbanTasks'
     ).items,
     settings: mergeSettingsPreserveCustom(serverData.settings, localData.settings),
   };
